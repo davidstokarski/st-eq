@@ -1,14 +1,17 @@
 # ST EQ
 
 24-band parametric and dynamic EQ with zero-latency, natural-phase and linear-phase processing. VST3 and AU for
-macOS (Apple Silicon + Intel). Built on [st-shell](https://github.com/davidstokarski/st-shell).
+macOS (Apple Silicon + Intel), VST3 for Windows. Built on [st-shell](https://github.com/davidstokarski/st-shell).
 
 ![ST EQ](docs/screenshot.png)
 
 ## Download
 
 **[⬇ Download ST EQ for macOS (VST3 + AU)](https://github.com/davidstokarski/st-eq/releases/latest/download/ST-EQ-macOS.zip)**
+· **[⬇ Download ST EQ for Windows (VST3)](https://github.com/davidstokarski/st-eq/releases/latest/download/ST-EQ-Windows.zip)**
 — or pick a version on the [Releases page](https://github.com/davidstokarski/st-eq/releases).
+
+On macOS:
 
 1. Copy `ST EQ.vst3` to `~/Library/Audio/Plug-Ins/VST3/` and `ST EQ.component` to `~/Library/Audio/Plug-Ins/Components/`
 2. The builds are ad-hoc signed (not notarised). If macOS blocks them, run once:
@@ -16,6 +19,9 @@ macOS (Apple Silicon + Intel). Built on [st-shell](https://github.com/davidstoka
    xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/"ST EQ.vst3" ~/Library/Audio/Plug-Ins/Components/"ST EQ.component"
    ```
 3. Restart your DAW.
+
+On Windows (64-bit, VST3), extract the zip and run `Install.cmd`, or copy `ST EQ.vst3` to
+`C:\Program Files\Common Files\VST3\`. The builds aren't code-signed yet: if Windows warns you, choose More info, then Run anyway.
 
 ## Features
 
