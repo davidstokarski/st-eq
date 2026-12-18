@@ -11,6 +11,10 @@ using namespace steq;
 
 namespace
 {
+/** Paint times are wall-clock limits for a real computer. GitHub's shared machines have no GPU and busy neighbours, so
+    there the limit only catches something badly wrong. */
+double paintTimeSlack() { return juce::SystemStats::getEnvironmentVariable ("CI", {}).isNotEmpty() ? 3.0 : 1.0; }
+
 int failures = 0, checks = 0;
 void check (bool ok, const juce::String& what)
 {
@@ -1216,7 +1220,7 @@ static void testDisplay3D (StEqProcessor& p)
         for (int i = 0; i < frames; ++i) { juce::Graphics g (im); g.addTransform (juce::AffineTransform::scale (2.0f)); d.paintEntireComponent (g, true); }
         const double ms = (juce::Time::getMillisecondCounterHiRes() - t0) / frames;
         std::cout << "   3D view with waterfall: " << juce::String (ms, 2) << " ms\n";
-        check (ms < 12.0, "3D view with the analyser waterfall paints within a frame (" + juce::String (ms, 2) + " ms)");
+        check (ms < 12.0 * paintTimeSlack(), "3D view with the analyser waterfall paints within a frame (" + juce::String (ms, 2) + " ms)");
     }
     m.click (d.getViewButton (View::threeD).getCentre());
     check (d.getView() == View::threeD, "view button: 3D");
@@ -1231,7 +1235,7 @@ static void testDisplay3D (StEqProcessor& p)
         for (int i = 0; i < frames; ++i) { juce::Graphics g (im); g.addTransform (juce::AffineTransform::scale (2.0f)); d.paintEntireComponent (g, true); }
         const double ms = (juce::Time::getMillisecondCounterHiRes() - t0) / frames;
         std::cout << "   Top view with waterfall: " << juce::String (ms, 2) << " ms\n";
-        check (ms < 12.0, "Top view with the analyser waterfall paints within a frame (" + juce::String (ms, 2) + " ms)");
+        check (ms < 12.0 * paintTimeSlack(), "Top view with the analyser waterfall paints within a frame (" + juce::String (ms, 2) + " ms)");
         d.setView (View::threeD);
     }
 
@@ -1767,7 +1771,7 @@ static int runTests()
             timeOne (e->getDisplay(), "display");
             if (auto* bp = e->getBandPanel()) timeOne (*bp, "band panel");
         }
-        check (ms < 16.0, "full repaint fits a 60 fps frame");
+        check (ms < 16.0 * paintTimeSlack(), "full repaint fits a 60 fps frame");
     }
 
     std::cout << checks << " checks, " << (failures == 0 ? juce::String ("ALL PASSED") : juce::String (failures) + " FAILURES") << "\n";
