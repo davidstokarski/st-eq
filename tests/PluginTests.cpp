@@ -1,6 +1,7 @@
 // Whole-plugin tests (response per processing mode, latency, dynamics, stress, state, CPU) and editor snapshots.
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include <st_shell/testing/st_test_app.h>
 #if JUCE_MAC
  #include <AudioToolbox/AudioToolbox.h>
  #pragma clang diagnostic ignored "-Wnullable-to-nonnull-conversion"   // AudioToolbox C API in tests
@@ -2070,7 +2071,7 @@ int main (int argc, char** argv)
     {
         snapshotDir = juce::File (args[args.indexOf ("--snapshot") + 1]);
         juce::JUCEApplicationBase::createInstance = &createSnapshotApp;
-        return juce::JUCEApplicationBase::main (argc, (const char**) argv);
+        return st::runTestApp (argc, argv);
     }
     return runTests();
 }
