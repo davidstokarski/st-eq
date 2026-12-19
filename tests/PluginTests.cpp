@@ -1,6 +1,7 @@
 // Whole-plugin tests (response per processing mode, latency, dynamics, stress, state, CPU) and editor snapshots.
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include <st_shell/testing/st_gestures.h>
 #if JUCE_MAC
  #include <AudioToolbox/AudioToolbox.h>
  #pragma clang diagnostic ignored "-Wnullable-to-nonnull-conversion"   // AudioToolbox C API in tests
@@ -1134,6 +1135,13 @@ static void testIsland (StEqProcessor& p)
     const int b = p.addBand (Shape::bell, 1000.0f, 3.0f, 1.0f), other = p.addBand (Shape::bell, 5000.0f, 2.0f, 2.0f);
     p.uiState.setProperty ("selection", juce::String (b), nullptr);
     p.uiState.setProperty ("primary", b, nullptr);
+    // ---- double-click types, Cmd-click resets, on every control that holds a number
+    {
+        std::unique_ptr<juce::AudioProcessorEditor> gestureEditor (p.createEditor());
+        gestureEditor->setSize (StEqEditor::designWidth, StEqEditor::designHeight);
+        const int tried = st::testing::checkGestures (*gestureEditor, [] (bool ok, const juce::String& what) { if (! ok) check (false, what); });
+        check (tried > 2, "gestures: " + juce::String (tried) + " knobs and values type on double-click and reset on Cmd-click");
+    }
     std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
     ed->setSize (StEqEditor::designWidth, StEqEditor::designHeight);
     auto& e = *dynamic_cast<StEqEditor*> (ed.get());
