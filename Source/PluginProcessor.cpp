@@ -37,7 +37,7 @@ StEqProcessor::StEqProcessor()
     theme.glassPanel = juce::Colour (0xa8292830);
     theme.spectrum = juce::Colour (0xffd9d7e0);
     theme.curve = juce::Colour (0xfff5f1ec);
-    st::Knob::setDoubleClickEntersValue (true);   // Pro-style knobs: double-click types a value, Cmd-click resets
+    st::Knob::setDoubleClickEntersValue (true);   // double-click types a value, Cmd-click resets
     for (auto& id : modeParameterIds()) apvts.addParameterListener (id, this);
 }
 

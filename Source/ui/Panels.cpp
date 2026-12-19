@@ -451,7 +451,7 @@ void FooterBar::showAnalyzerMenu()
 
 void FooterBar::paint (juce::Graphics& g)
 {
-    // flat dark bottom bar with a hairline on top (Pro-style)
+    // flat dark bottom bar with a hairline on top
     const auto& t = st::Theme::get();
     auto r = getLocalBounds().toFloat();
     g.setColour (t.bg0.withAlpha (0.92f));

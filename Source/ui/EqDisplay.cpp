@@ -421,7 +421,7 @@ int EqDisplay::dynHandleAt (juce::Point<float> pt) const
 //==============================================================================
 void EqDisplay::resized()
 {
-    // Pro-style layout: the display fills the window under the header; on the right an EQ scale (inside the
+    // The display fills the window under the header; on the right an EQ scale (inside the
     // plot), an analyser scale and the output meter. 0 dB sits about a third down, so the band island (bottom
     // third) never covers the EQ range.
     auto r = getLocalBounds().toFloat();

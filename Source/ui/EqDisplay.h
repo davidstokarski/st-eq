@@ -28,7 +28,7 @@ struct AnalyzerSettings
     filled area in its colour, the response curve(s), dynamic-range handles, band dots, the hover readout,
     rubber band, sketch stroke, spectrum-grab peaks and the output meter on the right edge.
 
-    Interaction (FabFilter Pro-style): double-click / drag the curve to create bands, drag dots (Shift fine,
+    Interaction: double-click / drag the curve to create bands, drag dots (Shift fine,
     Cmd = Q, Alt constrains), wheel = Q (cut slopes step), Alt+wheel = dynamic range, Cmd+wheel = gain,
     Alt-click = bypass, rubber-band and Cmd/Shift-click selection, right-click menus, Delete removes,
     Cmd-C / Cmd-V copy and paste, double-click a dot to type a frequency (Tab: gain, Q).

@@ -69,7 +69,7 @@ private:
 };
 
 //==============================================================================
-/** Bottom bar (Pro-style): processing mode / resolution on the left, the instance list in the centre,
+/** Bottom bar: processing mode / resolution on the left, the instance list in the centre,
     analyser, character, global bypass and output on the right. */
 class FooterBar : public juce::Component, private juce::Timer
 {
