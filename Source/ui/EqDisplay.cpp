@@ -747,7 +747,7 @@ void EqDisplay::paint (juce::Graphics& g)
     if (const auto view = getView(); view != View::front)
     {
         // 3D mode views: drawn directly (no layers), then the same dots / parameter display / meter
-        if (view == View::threeD) paint3D (g); else paintTop (g);
+        if (view == View::threeD) paint3D (g); else { paintTop (g); boxLayer = {}; }
         paintDots (g);
         paintFrost (g);
         paintReadout (g);
@@ -764,6 +764,7 @@ void EqDisplay::paint (juce::Graphics& g)
         return;
     }
 
+    boxLayer = {};
     rebuildLayers (ps);
     const auto all = getLocalBounds().toFloat();
 
@@ -901,7 +902,7 @@ void EqDisplay::paintFrost (juce::Graphics& g)
                 paintSpectrum (fg, false);   // the threads would blur away
                 paintTotals (fg);
             }
-            else if (getView() == View::threeD) paint3D (fg);
+            else if (getView() == View::threeD) paint3D (fg, true);
             else paintTop (fg);
         }
         boxBlur (frostImage, radius, passes);

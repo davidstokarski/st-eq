@@ -284,17 +284,12 @@ void EqDisplay::paintViewButtons (juce::Graphics& g)
     }
 }
 
-void EqDisplay::paint3D (juce::Graphics& g)
+/** The still part of the 3D view: floor, back wall, grid, box edges and dB lines. */
+void EqDisplay::paintBox3D (juce::Graphics& g) const
 {
-    const auto& t = st::Theme::get();
     const float range = displayRange;
     auto P = [this] (float hz, float db, float w) { return project (hz, db, w); };
-    auto clampDb = [range] (float db) { return juce::jlimit (-range, range * 1.2f, db); };
     auto line = [&g] (juce::Point<float> a, juce::Point<float> b, float width = 1.0f) { g.drawLine ({ a, b }, width); };
-    const juce::Colour ice (0xffa9dcee);   // the analyser waterfall
-
-    g.saveState();
-    g.reduceClipRegion (plot.withBottom (plot.getBottom() - (compact ? 0.0f : 2.0f)).toNearestInt());
 
     // floor and back wall
     {
@@ -363,6 +358,58 @@ void EqDisplay::paint3D (juce::Graphics& g)
     }
     g.setColour (juce::Colours::white.withAlpha (0.06f));
     line (P (minHz, 0.0f, 0.0f), P (maxHz, 0.0f, 0.0f));
+}
+
+/** The box from its stored picture. While the camera or the scale moves it is drawn directly; the picture is made again
+    once it has stood still for a frame. */
+void EqDisplay::drawBox3D (juce::Graphics& g)
+{
+    const float ps = juce::jmax (1.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
+    const auto area = plot.toNearestInt();
+    std::array<float, 22> key { displayRange, ps, (float) area.getX(), (float) area.getY(), (float) area.getWidth(), (float) area.getHeight() };
+    size_t n = 6;
+    for (float hz : { minHz, maxHz })
+        for (float db : { -displayRange, displayRange })
+            for (float w : { 0.0f, 1.0f })
+            {
+                const auto c = project (hz, db, w);
+                key[n++] = c.x;
+                key[n++] = c.y;
+            }
+
+    if (key != boxKey)
+    {
+        boxKey = key;
+        boxLayer = {};
+        paintBox3D (g);
+        return;
+    }
+    if (boxLayer.isNull())
+    {
+        boxLayer = juce::Image (juce::Image::ARGB, juce::roundToInt (std::ceil ((float) area.getWidth() * ps)),
+                                juce::roundToInt (std::ceil ((float) area.getHeight() * ps)), true);
+        juce::Graphics bg (boxLayer);
+        bg.addTransform (juce::AffineTransform::translation ((float) -area.getX(), (float) -area.getY()).scaled (ps));
+        paintBox3D (bg);
+    }
+    g.setOpacity (1.0f);
+    g.drawImageTransformed (boxLayer, juce::AffineTransform::scale (1.0f / ps).translated ((float) area.getX(), (float) area.getY()));
+}
+
+void EqDisplay::paint3D (juce::Graphics& g, bool backdrop)
+{
+    const auto& t = st::Theme::get();
+    const float range = displayRange;
+    auto P = [this] (float hz, float db, float w) { return project (hz, db, w); };
+    auto clampDb = [range] (float db) { return juce::jlimit (-range, range * 1.2f, db); };
+    auto line = [&g] (juce::Point<float> a, juce::Point<float> b, float width = 1.0f) { g.drawLine ({ a, b }, width); };
+    const juce::Colour ice (0xffa9dcee);   // the analyser waterfall
+
+    g.saveState();
+    g.reduceClipRegion (plot.withBottom (plot.getBottom() - (compact ? 0.0f : 2.0f)).toNearestInt());
+
+    if (backdrop) paintBox3D (g); else drawBox3D (g);
+    const float step = range <= 4.5f ? 1.0f : (range <= 9.0f ? 2.0f : (range <= 18.0f ? 3.0f : 6.0f));
 
     // --- what stands in the box, back to front: each band's curve at its depth and the analyser waterfall ---
     const int solo = proc.soloBand.load();

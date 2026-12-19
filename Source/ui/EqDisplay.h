@@ -309,7 +309,11 @@ private:
     void curveDepths (std::array<float, kPoints>&) const;
     /** Screen point for a click in the 3D / Top view, as the same band would sit in the Front view (+ its depth). */
     juce::Point<float> frontPointFor (juce::Point<float>, float& depth) const;
-    void paint3D (juce::Graphics&);
+    void paint3D (juce::Graphics&, bool backdrop = false);   // backdrop: the small blurred copy under the island
+    void paintBox3D (juce::Graphics&) const;
+    void drawBox3D (juce::Graphics&);
+    juce::Image boxLayer;               // the 3D view's floor, walls and grid, kept while camera and scale stand still
+    std::array<float, 22> boxKey {};
     void paintTop (juce::Graphics&);
     void paintViewButtons (juce::Graphics&);
 

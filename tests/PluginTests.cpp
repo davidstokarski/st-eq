@@ -1406,6 +1406,32 @@ static void testDisplay3D (StEqProcessor& p)
         const double ms = (juce::Time::getMillisecondCounterHiRes() - t0) / frames;
         std::cout << "   3D view with waterfall: " << juce::String (ms, 2) << " ms\n";
         check (ms < 12.0, "3D view with the analyser waterfall paints within a frame (" + juce::String (ms, 2) + " ms)");
+
+        // the stored picture of floor, walls and grid looks like the drawn one (first frame after a camera move)
+        const float yaw = d.getCameraYaw(), pitch = d.getCameraPitch();
+        d.setCameraAngles (yaw + 0.1f, pitch);
+        auto shot = [&d]
+        {
+            juce::Image s (juce::Image::ARGB, d.getWidth() * 2, d.getHeight() * 2, true);   // the renderer the editor uses
+            juce::Graphics g (s);
+            g.fillAll (st::Theme::get().bg1);
+            g.addTransform (juce::AffineTransform::scale (2.0f));
+            d.paintEntireComponent (g, true);
+            return s;
+        };
+        const auto drawn = shot(), stored = shot(), again = shot();
+        int worst = 0;
+        {
+            const juce::Image::BitmapData a (drawn, juce::Image::BitmapData::readOnly), c (stored, juce::Image::BitmapData::readOnly),
+                                          e (again, juce::Image::BitmapData::readOnly);
+            for (int y = 0; y < a.height; ++y)
+                for (int x = 0; x < a.width * a.pixelStride; ++x)
+                    worst = juce::jmax (worst, std::abs (a.getLinePointer (y)[x] - c.getLinePointer (y)[x]),
+                                        std::abs (a.getLinePointer (y)[x] - e.getLinePointer (y)[x]));
+        }
+        std::cout << "   3D view, stored picture against drawn: at most " << worst << " / 255 apart\n";
+        check (worst <= 4, "3D view: the stored floor and grid look like the drawn ones (" + juce::String (worst) + ")");
+        d.setCameraAngles (yaw, pitch);
     }
     m.click (d.getViewButton (View::threeD).getCentre());
     check (d.getView() == View::threeD, "view button: 3D");
