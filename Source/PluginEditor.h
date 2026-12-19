@@ -13,7 +13,7 @@ public:
     static constexpr int designWidth = 1040, designHeight = 620;
     static constexpr int footerHeight = 34, displayHeight = designHeight - footerHeight;
     /** Island top: its body sits just above the frequency labels. */
-    static constexpr int panelY = displayHeight - 18 - steq::BandPanel::height + 6;
+    static constexpr int panelY = displayHeight - 28 - steq::BandPanel::height + steq::BandPanel::marginBottom;
 
     steq::EqDisplay& getDisplay() noexcept { return display; }
     steq::BandPanel* getBandPanel() noexcept { return panel.get(); }
@@ -42,7 +42,13 @@ private:
     void paintBackground (juce::Graphics&, juce::Rectangle<int>) override;
     void updatePanel();
     void animate (double dt);
-    float targetPanelX() const;
+    float targetPanelX() const, minPanelX() const, maxPanelX() const;   // the island's middle
+    bool scaleFollowsDrag = false;   // a band drag in the display is mostly moving its frequency
+
+    // the frequency scale's settings belong to the user, not to the session or a preset
+    static inline const juce::String scaleViewKey = "eqScaleView", settleKey = "eqScaleSettle";
+    static int scaleView();
+    void applyScaleSettings();
     void stepBand (int direction);
     void toggleMatch();
     void toggleInstances();

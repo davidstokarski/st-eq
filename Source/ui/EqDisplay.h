@@ -57,6 +57,15 @@ public:
     void splitSelected (bool midSide);
     std::function<void()> onSelectionChanged;
     std::function<void (double dt)> onFrame;
+    /** What the user is changing on a band with the mouse here (dragging or scrolling, not automation), for the
+        island's frequency scale: called for every step with the pixels moved. */
+    enum class Edit { frequency, gain, q, dynamics };
+    std::function<void (int band, Edit, float pixels)> onBandEdited;
+    /** True while bands are being dragged. */
+    bool isDraggingBands() const noexcept { return drag == Drag::bands || drag == Drag::solo || drag == Drag::value; }
+    /** Notes: a keyboard along the bottom; frequencies snap to notes (uiState "piano"). */
+    void setPiano (bool);
+    bool isPiano() const noexcept { return piano; }
 
     // 3D mode
     enum class View { threeD, top, front };
@@ -151,7 +160,7 @@ private:
     AnalyzerSettings analyzer;
     std::unique_ptr<st::FrameClock> clock;
     st::IconButton sketchButton { st::icons::Icon::pencil, "EQ Sketch: draw the curve you want, bands are created to match" };
-    st::IconButton pianoButton { st::icons::Icon::bars, "Piano display: shows a keyboard and snaps band frequencies to notes (Shift-drag to bypass)" };
+    st::IconButton pianoButton { st::icons::Icon::piano, "Notes: shows a keyboard and snaps band frequencies to notes (Shift-drag to bypass)" };
     bool piano = false;
     void paintPiano (juce::Graphics&);
 
@@ -319,8 +328,14 @@ private:
     void computeBandCurve (int band, Curve&);
     void rebuildLayers (float pixelScale);
     void paintGrid (juce::Graphics&);
-    void paintCurves (juce::Graphics&);
-    void paintSpectrum (juce::Graphics&);
+    void paintCurves (juce::Graphics&);   // the bands (cached layer)
+    void paintTotals (juce::Graphics&);   // the total curve(s), live
+    /** The total curve's colour across the plot: its own colour, tinted by the bands that act there. */
+    juce::ColourGradient curveTint (float alpha) const;
+    void reportEdit (int band, Edit, float pixels);
+    float dragPixelsX = 0.0f, dragPixelsY = 0.0f;   // recent movement of a band drag (which way it mostly goes)
+    juce::Point<float> lastReportPos;
+    void paintSpectrum (juce::Graphics&, bool threads = true);
     void paintFrost (juce::Graphics&);
     juce::Path frostOutline;
     float frostAlpha = 0.0f;

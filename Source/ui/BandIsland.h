@@ -12,7 +12,7 @@ std::unique_ptr<juce::Drawable> placementMenuIcon (Placement);
 /** A shape menu (item IDs = shape index + 1) with glyphs, current shape ticked. */
 juce::PopupMenu makeShapeMenu (int currentShape);
 
-/** Shape tab on the island's left edge (glyph + name); click opens the shape menu, wheel steps. */
+/** Shape tab of the island (glyph in the band's colour + name); click opens the shape menu, wheel steps. */
 class ShapeButton : public juce::Component, public juce::SettableTooltipClient
 {
 public:
@@ -26,11 +26,12 @@ public:
 private:
     juce::UndoManager& undo;
     juce::ParameterAttachment attachment;
+    juce::Colour colour;
     int index = 0;
     void setIndex (int);
 };
 
-/** Placement tab on the island's right edge (icon + band colour dot + name). */
+/** Placement tab of the island (icon in the band's colour + name). */
 class PlacementButton : public juce::Component, public juce::SettableTooltipClient
 {
 public:
@@ -55,9 +56,6 @@ class IslandButton : public juce::Button, private juce::Timer
 public:
     IslandButton (st::icons::Icon, const juce::String& tooltip = {});
     void setOnColour (juce::Colour c) { onColour = c; repaint(); }
-    void setMinimal (bool) {}
-    /** Brighter and bolder at rest (the delete cross). */
-    void setEmphasis (bool e) { emphasis = e; repaint(); }
     void paintButton (juce::Graphics&, bool over, bool down) override;
     void buttonStateChanged() override { startTimerHz (60); }
     void enablementChanged() override { startTimerHz (60); }
@@ -65,23 +63,25 @@ public:
 private:
     st::icons::Icon icon;
     juce::Colour onColour;
-    bool emphasis = false;
     st::Animated hover, lit;
     void timerCallback() override;
 };
 
 //==============================================================================
-/** The floating band island (Pro-style band controls).
+/** The floating band island: one pane of smoked glass whose top edge is a wide, shallow arch.
 
-    Body: a lens-shaped glass island whose top edge rises smoothly to a centre plateau. Left: power box, shape
-    tab, slope. Centre: Freq, the recessed Gain (its outer ring sets the dynamic range: red span, live gain in
-    yellow) and Q, with "0 dB" / "1" centre labels. Right: band nav, delete box, placement tab, split.
+    Along the arch runs the adaptive frequency scale (st::FrequencyScale): frequency, Q (the bracket's two grips), the
+    live spectrum while sweeping, a keyboard in notes mode. Under it the gain dial (its outer ring sets the dynamic
+    range) and, in 3D mode, depth; the shape and placement tabs at the sides and a quiet row of icons along the bottom
+    (left: band on / off, dynamics, listen, notes; right: previous / next band, split, delete).
 
-    Dynamic bands get a tab on the plateau (clear, dynamics on/off, spectral, expand). Expanding widens the island
-    and adds the dynamics section between Gain and Q: auto button + threshold meter/slider, side chain,
-    audition, Band / Free trigger and Attack / Release (+ Density and Tilt for spectral bands). All geometry is in island units (origin = left edge,
-    y = 0 at the body's side top), placed inside the component with margins for the shadow. */
-class BandPanel : public juce::Component, private juce::Timer
+    The dynamics icon widens the island and opens the dynamics section between gain and depth: threshold with its
+    automatic switch, attack, release (and density for spectral bands), the trigger range, side chain, audition,
+    spectral and tilt, dynamics on / off and clear. It only opens the section, it never changes the sound.
+
+    Geometry is written in design units (x from the island's middle, y from the top of the arch) drawn at kScale. The
+    editor places the island with its middle over the band and calls advance() every frame. */
+class BandPanel : public juce::Component
 {
 public:
     BandPanel (StEqProcessor&, int band, int numSelected, bool expanded);
@@ -91,20 +91,25 @@ public:
     bool isExpanded() const noexcept { return expanded; }
     void setExpanded (bool);
 
-    /** Geometry is written in reference units measured from the original (island width 470 units) and drawn
-        at kScale, which makes the island ~38 % of the window width like the reference. */
-    static constexpr float kScale = 0.85f;
-    static constexpr int collapsedWidth = 470, expandedExtra = 148, depthExtra = 74;   // reference units (depth: 3D mode)
-    static constexpr float bodyHeight = 93.0f, bulge = 5.0f, tabTop = -20.0f, cornerRadius = 9.0f, tileSize = 24.0f;   // reference units
-    static constexpr int marginX = 14, marginTop = 32, marginBottom = 16;          // component pixels
-    static constexpr int height = marginTop + (int) ((bodyHeight + bulge) * kScale) + marginBottom;
-    static constexpr float gainCentreX = 233.5f;
-    int getIslandWidth() const noexcept { return juce::roundToInt (((float) collapsedWidth + shift()) * kScale); }
-    int getPreferredWidth() const noexcept { return getIslandWidth() + 2 * marginX; }
-    /** Component x of the gain knob centre (the island is placed so this sits under the band). */
-    static constexpr int anchorX = marginX + (int) (gainCentreX * kScale);
+    static constexpr float kScale = 0.8f;
+    static constexpr float halfWidth = 318.0f, shoulder = 24.0f, bodyHeight = 198.0f, cornerRadius = 20.0f;   // design units
+    static constexpr int marginX = 22, marginTop = 16, marginBottom = 24;                                    // component pixels
+    static constexpr int height = marginTop + (int) (bodyHeight * kScale + 0.5f) + marginBottom;
+    static constexpr int collapsedWidth = (int) (2.0f * halfWidth * kScale + 0.5f);
+    /** Where the island's width is heading (the editor keeps it inside the display). */
+    int getTargetIslandWidth() const noexcept { return juce::roundToInt (2.0f * halfFor (expAmt.target, depthAmt.target) * kScale); }
+    int getPreferredWidth() const noexcept { return juce::roundToInt (2.0f * half() * kScale) + 2 * marginX; }
 
     std::function<void()> onRemove, onPrevious, onNext, onSplit, onSizeChanged;
+
+    /** One frame: state, easing, the frequency scale, meters. */
+    void advance (double dt);
+    st::FrequencyScale& getScale() noexcept { return *scale; }
+    /** Listening to this band alone (the headphones icon; released when the island goes away). */
+    void setListening (bool);
+    bool isListening() const;
+    /** Notes mode (shared by the island, the display and its keyboard): toggled by the piano icon. */
+    std::function<void()> onNotesToggled;
 
     void paint (juce::Graphics&) override;
     void paintOverChildren (juce::Graphics&) override;
@@ -116,60 +121,57 @@ public:
 private:
     StEqProcessor& proc;
     const int band, numSelected;
-    bool expanded = false;
+    bool expanded = false, latchedSolo = false;
 
+    std::unique_ptr<st::FrequencyScale> scale;
     std::unique_ptr<ShapeButton> shape;
     std::unique_ptr<PlacementButton> placement;
     std::unique_ptr<st::Dropdown> slope;
-    std::unique_ptr<st::Knob> freq, gain, q, attack, release, density, depth;
+    std::unique_ptr<st::Knob> gain, attack, release, density, depth;
     std::unique_ptr<juce::Component> threshold, autoBox, triggerButton;
+    std::unique_ptr<juce::Button> gainQButton;
 
-    IslandButton bypassButton { st::icons::Icon::power, "Band on / off (Alt-click the dot)" };
-    IslandButton closeButton { st::icons::Icon::close, "Delete band" };
+    IslandButton powerButton { st::icons::Icon::power, "Band on / off (Alt-click the dot)" };
+    IslandButton dynamicsButton { st::icons::Icon::dynamics, "Dynamics settings" };
+    IslandButton listenButton { st::icons::Icon::headphones, "Listen to this band on its own" };
+    IslandButton notesButton { st::icons::Icon::piano, "Notes: shows a keyboard and snaps frequencies to notes (Shift lands between them)" };
     IslandButton prevButton { st::icons::Icon::chevronLeft, "Previous band" }, nextButton { st::icons::Icon::chevronRight, "Next band" };
-    IslandButton gainQButton { st::icons::Icon::gears, "Gain-Q interaction: analog-style bells that narrow as the gain increases" };
-    IslandButton splitButton { st::icons::Icon::scissors, "Split into left / right or mid / side" };
-    // dynamics tab
-    IslandButton clearDynButton { st::icons::Icon::close, "Clear dynamics" };
+    IslandButton splitButton { st::icons::Icon::split, "Split into left / right or mid / side" };
+    IslandButton closeButton { st::icons::Icon::close, "Delete band" };
+    // dynamics section
     IslandButton dynBypassButton { st::icons::Icon::power, "Dynamics on / off" };
     IslandButton spectralButton { st::icons::Icon::bars, "Spectral dynamics: each frequency in the band is compressed / expanded on its own (linear phase, adds latency)" };
     IslandButton tiltButton { st::icons::Icon::tilt, "Spectral tilt: +3 dB/oct detector tilt so high frequencies are judged fairly" };
-    IslandButton expandButton { st::icons::Icon::chevronsRight, "Show dynamics settings" };
-    IslandButton collapseButton { st::icons::Icon::chevronsLeft, "Hide dynamics settings" };
     IslandButton sidechainButton { st::icons::Icon::sidechain, "Trigger from the external side chain" };
     IslandButton auditionButton { st::icons::Icon::headphones, "Hold to hear what triggers the dynamics" };
+    IslandButton clearDynButton { st::icons::Icon::trash, "Clear dynamics" };
 
-    juce::Path outline, dynTab;
+    juce::Path outline;
     juce::Image backgroundCache;
     float cacheScale = 0.0f;
-    bool last3d = false;
-    bool lastDynamic = false, lastBypass = false, lastDynBypass = false, lastGq = false, lastSc = false, lastSpectral = false, lastTilt = false;
-    Shape lastShape = Shape::bell;
+    BandParams lastParams;
+    bool last3d = false, stateKnown = false;
     int lastHoverMask = 0;
 
-    juce::Point<float> toLocal (float x, float y) const noexcept { return { (float) marginX + x * kScale, (float) marginTop + y * kScale }; }
-    static float fs (float referenceSize) noexcept { return referenceSize * kScale; }
-    juce::Rectangle<int> box (float x, float y, float w, float h) const noexcept;
-    /** Dynamics section width (moves Q) and, in 3D mode, the depth knob too (moves the right column). */
-    float dynShift() const noexcept { return (float) expandedExtra * expAmt.current; }
-    float shift() const noexcept { return dynShift() + (float) depthExtra * depthAmt.current; }
-    /** x of the dynamics tab's right end. */
-    float chevronX() const noexcept { return 276.0f + dynShift(); }
-    float depthX() const noexcept { return 328.7f + dynShift() + 66.0f; }
-    float attackX() const noexcept { return 331.0f - 4.0f * specAmt.current; }
-    float releaseX() const noexcept { return 377.0f - 20.0f * specAmt.current; }
-    st::Animated dynAmt, expAmt, specAmt, depthAmt;   // 0..1: dynamics tab present, dynamics section expanded, spectral, 3D mode (eased)
+    /** Eased 0..1: dynamics section open, spectral controls, 3D mode (depth knob). */
+    st::Animated expAmt, specAmt, depthAmt;
     bool animating = false;
-    void animateStep (double dt);
-    bool isDynamic() const;
 
-    void timerCallback() override;
-    void updateState();
+    static float halfFor (float open, float deep) noexcept { return halfWidth + open * (38.0f + 49.0f * deep); }
+    float half() const noexcept { return halfFor (expAmt.current, depthAmt.current); }
+    float archRadius() const noexcept { const float h = half(); return (h * h + shoulder * shoulder) / (2.0f * shoulder); }
+    float gainX() const noexcept;
+    float depthX() const noexcept;
+    float sectionX() const noexcept;   // middle of the dynamics section
+    juce::Point<float> toLocal (float x, float y) const noexcept { return { (float) getWidth() * 0.5f + x * kScale, (float) marginTop + y * kScale }; }
+    juce::Rectangle<int> box (float centreX, float centreY, float w, float h) const noexcept;
+    bool isDynamic() const;
+    bool hasDynamics() const;   // the shape has a gain to move
+    void readState (bool force);
     void buildOutline();
-    /** The dynamics tab's right edge (local coordinates). */
-    juce::Path tabEdge() const;
+    void addArch (juce::Path&, float halfAngle) const;
     void paintBackground (juce::Graphics&);
-    void paintLabel (juce::Graphics&, st::Knob&, const juce::String& label, juce::Point<float> centre);
+    void paintCaption (juce::Graphics&, juce::Point<float> centre, std::initializer_list<std::pair<juce::String, juce::String>> parts, float size, float alpha) const;
 };
 
 } // namespace steq

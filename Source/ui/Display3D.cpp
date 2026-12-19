@@ -502,8 +502,8 @@ void EqDisplay::paint3D (juce::Graphics& g)
     g.strokePath (total, juce::PathStrokeType (7.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     g.setColour (juce::Colours::black.withAlpha (0.3f));
     g.strokePath (total, juce::PathStrokeType (3.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-    g.setColour (t.curve);
-    g.strokePath (total, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.setGradientFill (curveTint (1.0f));
+    g.strokePath (total, juce::PathStrokeType (1.7f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
     // stems from each dot down to its depth handle on the floor
     for (int b = 0; b < kMaxBands; ++b)

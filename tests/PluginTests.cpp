@@ -1118,6 +1118,189 @@ static void testInteraction (StEqProcessor& p)
     clearBands (p);
 }
 
+/** The island and its adaptive frequency scale: which view it picks, what its gestures change, and that looking at
+    things (opening the dynamics section, switching views) never changes the sound. */
+static void testIsland (StEqProcessor& p)
+{
+    std::cout << "Band island and frequency scale\n";
+    using Scale = st::FrequencyScale;
+    using View = Scale::View;
+    using MK = juce::ModifierKeys;
+    const MK lb (MK::leftButtonModifier), lbShift (MK::leftButtonModifier | MK::shiftModifier);
+    clearBands (p);
+    p.presets.loadPreset (0);
+    p.uiState.setProperty ("piano", false, nullptr);
+    p.uiState.setProperty ("dynExpanded", false, nullptr);
+    const int b = p.addBand (Shape::bell, 1000.0f, 3.0f, 1.0f), other = p.addBand (Shape::bell, 5000.0f, 2.0f, 2.0f);
+    p.uiState.setProperty ("selection", juce::String (b), nullptr);
+    p.uiState.setProperty ("primary", b, nullptr);
+    std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+    ed->setSize (StEqEditor::designWidth, StEqEditor::designHeight);
+    auto& e = *dynamic_cast<StEqEditor*> (ed.get());
+    auto& d = e.getDisplay();
+    d.syncFromParameters();
+    auto scale = [&]() -> Scale&
+    {
+        auto& s = e.getBandPanel()->getScale();
+        s.setPreference (Scale::Preference::automatic);   // whatever this user's setting is
+        s.setSettleOnPeaks (false);
+        return s;
+    };
+
+    juce::AudioBuffer<float> buf (2, 800);
+    juce::MidiBuffer midi;
+    juce::Random rng (3);
+    auto frames = [&] (int n, std::function<void (int)> each = {})
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            for (int k = 0; k < 800; ++k) { const float v = (rng.nextFloat() - 0.5f) * 0.4f; buf.setSample (0, k, v); buf.setSample (1, k, v); }
+            p.processBlock (buf, midi);
+            if (each) each (i);
+            d.advanceFrame (1.0 / 60.0);
+        }
+    };
+    frames (30);
+    check (scale().getView() == View::range, "scale: range view at rest");
+
+    // slow drag -> fine, faster -> spectrum, left alone -> back to the range
+    {
+        auto& s = scale();
+        MouseSim m { s, {} };
+        auto at = s.getMarkerPosition().translated (-70.0f, 18.0f);
+        s.mouseDown (m.ev (at, lb));
+        frames (30, [&] (int) { at.x -= 0.4f; s.mouseDrag (m.ev (at, lb, 1, true)); });
+        check (s.getView() == View::fine, "scale: a slow drag opens the fine view");
+        const float f = p.getBand (b).freq;
+        check (f > 1010.0f && f < 1200.0f, "scale: pulling the ruler left raises the frequency (" + juce::String (f, 1) + " Hz)");
+        frames (30, [&] (int) { at.x -= 6.0f; s.mouseDrag (m.ev (at, lb, 1, true)); });
+        check (s.getView() == View::spectrum, "scale: sweeping shows the spectrum");
+        frames (180);
+        check (s.getView() == View::fine, "scale: held still, it settles into the fine view and stays there");
+        s.mouseUp (m.ev (at, {}, 1, true));
+        frames (90);
+        check (s.getView() == View::range, "scale: back to the range view when left alone");
+    }
+
+    // the bracket's grips set Q
+    {
+        auto& s = scale();
+        MouseSim m { s, {} };
+        const float q0 = p.getBand (b).q, f0 = p.getBand (b).freq;
+        const auto grip = s.getGripPosition (1);
+        m.drag (grip, grip.translated (20.0f, 0.0f));
+        const float wide = p.getBand (b).q;
+        check (wide < q0 * 0.85f, "scale: pulling a grip out widens the band (Q " + juce::String (q0, 2) + " -> " + juce::String (wide, 2) + ")");
+        frames (20);
+        check (s.getView() == View::range, "scale: Q edits keep the range view");
+        const float want = s.getGripPosition (-1).x + 12.0f;
+        m.drag (s.getGripPosition (-1), s.getGripPosition (-1).translated (12.0f, 0.0f));
+        frames (40);
+        check (std::abs (s.getGripPosition (-1).x - want) < 2.0f, "scale: the grip stays under the pointer");
+        check (std::abs (p.getBand (b).freq - f0) < 0.01f, "scale: a grip never moves the frequency");
+        const auto g2 = s.getGripPosition (1);
+        s.mouseDown (m.ev (g2, MK (MK::leftButtonModifier | MK::altModifier)));
+        s.mouseUp (m.ev (g2, {}));
+        check (std::abs (p.getBand (b).q - 1.0f) < 0.01f, "scale: Alt-click on a grip resets Q");
+        for (float q : { 0.025f, 0.3f, 1.0f, 7.0f, 40.0f })
+            check (std::abs (Scale::qForHalfWidth (Scale::halfWidthOctaves (q)) / q - 1.0f) < 1.0e-3f, "scale: bracket width <-> Q " + juce::String (q, 3));
+    }
+
+    // wheel = frequency; notes snap, Shift lands between
+    {
+        auto& s = scale();
+        MouseSim m { s, {} };
+        const auto at = s.getMarkerPosition().translated (-60.0f, 18.0f);
+        p.setBandValue (b, "freq", 1000.0f);
+        frames (60);
+        const float qBefore = p.getBand (b).q;
+        m.wheel (at, 0.1f);
+        check (p.getBand (b).freq > 1010.0f && juce::exactlyEqual (p.getBand (b).q, qBefore), "scale: scrolling up raises the frequency only (" + juce::String (p.getBand (b).freq, 1) + " Hz)");
+        d.setPiano (true);
+        frames (40);
+        check (s.hasNotes(), "notes: the island follows the display's setting");
+        m.drag (at, at.translated (-33.0f, 0.0f));
+        const float midi1 = 69.0f + 12.0f * std::log2 (p.getBand (b).freq / 440.0f);
+        check (std::abs (midi1 - std::round (midi1)) < 0.01f, "notes: the ruler snaps to semitones (" + juce::String (p.getBand (b).freq, 2) + " Hz)");
+        const float before = p.getBand (b).freq;
+        m.drag (at, at.translated (-9.0f, 0.0f), lbShift);
+        const float midi2 = 69.0f + 12.0f * std::log2 (p.getBand (b).freq / 440.0f);
+        check (std::abs (midi2 - std::round (midi2)) > 0.02f && p.getBand (b).freq > before, "notes: Shift lands between them");
+        d.setPiano (false);
+        frames (90);
+    }
+
+    // automation doesn't switch views; a fixed preference does
+    {
+        auto& s = scale();
+        frames (60, [&] (int i) { p.setBandValue (b, "freq", 500.0f * std::exp2 ((float) i / 20.0f)); });
+        check (s.getView() == View::range, "scale: automation leaves the view alone");
+        s.setPreference (Scale::Preference::spectrum);
+        frames (5);
+        check (s.getView() == View::spectrum, "scale: the Spectrum preference holds that view");
+        s.setPreference (Scale::Preference::automatic);
+        frames (5);
+        check (s.getView() == View::range, "scale: automatic again");
+        p.setBandValue (b, "freq", 1000.0f);
+    }
+
+    // dragging the dot in the display drives the scale too
+    {
+        auto& s = scale();
+        frames (60);
+        MouseSim m { d, {} };
+        auto at = d.dotPosition (b);
+        d.mouseMove (m.ev (at, {}));
+        d.mouseDown (m.ev (at, lb));
+        frames (30, [&] (int) { at.x += 6.0f; d.mouseDrag (m.ev (at, lb, 1, true)); });
+        check (s.getView() == View::spectrum, "scale: sweeping the dot shows the spectrum");
+        d.mouseUp (m.ev (at, {}, 1, true));
+        d.mouseExit (m.ev (at, {}));
+        frames (130);
+        check (s.getView() == View::range, "scale: ... and the range view returns");
+    }
+
+    // looking never changes the sound: state before / after opening the dynamics section and every view
+    {
+        auto values = [&] { juce::Array<float> v; for (auto* q : p.getParameters()) v.add (q->getValue()); return v; };
+        const auto before = values();
+        auto* panel = e.getBandPanel();
+        const int closed = panel->getPreferredWidth();
+        panel->setExpanded (true);
+        frames (60);
+        check (panel->isExpanded() && panel->getPreferredWidth() > closed + 40, "island: the dynamics section opens on any band with gain");
+        for (int i = 0; i < 4; ++i) { panel->getScale().setPreference ((Scale::Preference) i); frames (10); }
+        panel->getScale().setPreference (Scale::Preference::automatic);
+        panel->setExpanded (false);
+        frames (60);
+        check (panel->getPreferredWidth() == closed, "island: and closes again");
+        check (before == values(), "island: none of that touches a parameter");
+        p.setBandValue (b, "shape", (float) (int) Shape::lowCut);
+        frames (2);
+        panel->setExpanded (true);
+        check (! panel->isExpanded(), "island: no dynamics section for shapes without gain");
+        p.setBandValue (b, "shape", (float) (int) Shape::bell);
+        frames (2);
+    }
+
+    // listening: latched, carried to the next band, released with the island
+    {
+        e.getBandPanel()->setListening (true);
+        check (p.soloBand.load() == b && ! p.soloTrigger.load(), "island: listening solos the band");
+        e.getBandPanel()->onNext();
+        frames (60);
+        check (e.getBandPanel()->getBand() == other && p.soloBand.load() == other, "island: stepping on keeps listening, to the new band");
+        d.select (-1);
+        frames (60);
+        check (p.soloBand.load() == -1, "island: listening ends when the island goes away");
+        d.select (b);
+        e.getBandPanel()->setListening (true);
+        ed.reset();
+        check (p.soloBand.load() == -1, "island: ... and when the window closes");
+    }
+    clearBands (p);
+}
+
 /** 3D mode in the display: views, dots in 3D / Top, depth by the floor handle and by Top-view drags, new bands
     in the Top view, the island's depth knob, the multiview strip following the instance, painting. */
 static void testDisplay3D (StEqProcessor& p)
@@ -1142,7 +1325,6 @@ static void testDisplay3D (StEqProcessor& p)
     MouseSim m { d, {} };
 
     check (d.getView() == View::front, "3D mode off: front view");
-    const int narrow = e.getBandPanel() != nullptr ? e.getBandPanel()->getPreferredWidth() : 0;
 
     setParam (p, ids::mode3d, 1.0f);
     d.syncFromParameters();
@@ -1279,10 +1461,21 @@ static void testDisplay3D (StEqProcessor& p)
         d.syncFromParameters();
     }
 
-    // island depth knob (a fresh island in 3D mode is wider)
-    e.getDisplay().setSelection ({ b }, b);
-    const int wide = e.getBandPanel() != nullptr ? e.getBandPanel()->getPreferredWidth() : 0;
-    check (narrow > 0 && wide > narrow + 40, "island: wider with the depth knob (" + juce::String (narrow) + " -> " + juce::String (wide) + ")");
+    // island depth knob: there in 3D mode, gone without it
+    {
+        e.getDisplay().setSelection ({ b }, b);
+        auto depthShown = [&]
+        {
+            for (int i = 0; i < 40; ++i) e.getBandPanel()->advance (1.0 / 60.0);
+            for (auto* c : e.getBandPanel()->getChildren())
+                if (auto* k = dynamic_cast<st::Knob*> (c); k != nullptr && k->getParameter().paramID.endsWith ("_depth")) return k->isVisible();
+            return false;
+        };
+        check (depthShown(), "island: depth knob in 3D mode");
+        setParam (p, ids::mode3d, 0.0f);
+        check (! depthShown(), "island: no depth knob without 3D mode");
+        setParam (p, ids::mode3d, 1.0f);
+    }
 
     // the multiview strip follows the instance's view
     {
@@ -1705,6 +1898,8 @@ static void testUiMonkey (StEqProcessor& p)
     clearBands (p);
 }
 
+int runStateCompat (int& numChecks);   // StateCompat.cpp
+
 static int runTests()
 {
     juce::ScopedJuceInitialiser_GUI gui;
@@ -1724,10 +1919,12 @@ static int runTests()
     testState (p);
     testCpu (p);
     testInteraction (p);
+    testIsland (p);
     testDisplay3D (p);
     testMode3dDefaults();
     testInstancesAndOutput (p);
     testUiMonkey (p);
+    failures += runStateCompat (checks);
    #if JUCE_MAC
     testCrossPlugin (p);
    #endif
@@ -1767,6 +1964,24 @@ static int runTests()
             if (auto* bp = e->getBandPanel()) timeOne (*bp, "band panel");
         }
         check (ms < 16.0, "full repaint fits a 60 fps frame");
+        if (auto* e = dynamic_cast<StEqEditor*> (ed.get()))
+        {
+            // the same while music plays: analyser, its threads and the glass over it
+            juce::AudioBuffer<float> buf (2, 800);
+            juce::MidiBuffer midi;
+            juce::Random rng (9);
+            for (int k = 0; k < 60; ++k)
+            {
+                for (int i = 0; i < 800; ++i) { const float v = (rng.nextFloat() - 0.5f) * 0.5f; buf.setSample (0, i, v); buf.setSample (1, i, v); }
+                p.processBlock (buf, midi);
+                e->getDisplay().advanceFrame (1.0 / 60.0);
+            }
+            const auto t2 = juce::Time::getMillisecondCounterHiRes();
+            for (int i = 0; i < frames; ++i) frame();
+            const double live = (juce::Time::getMillisecondCounterHiRes() - t2) / frames;
+            std::cout << "   with the analyser running: " << juce::String (live, 2) << " ms\n";
+            check (live < 16.0, "full repaint with the analyser running fits a 60 fps frame");
+        }
     }
 
     std::cout << checks << " checks, " << (failures == 0 ? juce::String ("ALL PASSED") : juce::String (failures) + " FAILURES") << "\n";
@@ -1795,7 +2010,7 @@ void fillSignal (juce::AudioBuffer<float>& buf, int64_t& pos, juce::Random& rng,
 /** Renders the editor after letting its timers run for a while (needs a running message loop). */
 struct Snapshotter : juce::Timer
 {
-    struct Job { std::function<void()> setup; juce::String name; float scale = 1.0f; std::function<void (StEqEditor&)> afterOpen; };
+    struct Job { std::function<void()> setup; juce::String name; float scale = 1.0f; std::function<void (StEqEditor&)> afterOpen; std::function<void (StEqEditor&, int tick)> during; };
     StEqProcessor& p;
     juce::File dir;
     std::vector<Job> jobs;
@@ -1832,6 +2047,9 @@ struct Snapshotter : juce::Timer
 
         if (! opened && ticks > 6 && jobs[index].afterOpen)
             if (auto* e = dynamic_cast<StEqEditor*> (ed.get())) { jobs[index].afterOpen (*e); opened = true; }
+
+        if (jobs[index].during)
+            if (auto* e = dynamic_cast<StEqEditor*> (ed.get())) jobs[index].during (*e, ticks);
 
         if (++ticks > 70)
         {
@@ -2052,6 +2270,39 @@ struct SnapshotApp : juce::JUCEApplicationBase
         snap->jobs.push_back ({ [deep] { deep (1); }, "17_top_view" });
         snap->jobs.push_back ({ [deep] { deep (2); }, "18_3d_mode_front" });
         snap->jobs.push_back ({ [&p] { setParam (p, ids::mode3d, 0.0f); p.uiState.setProperty ("view3d", 0, nullptr); }, "19_3d_off" });
+
+        // the island's frequency scale in each of its views, driven like a user would
+        auto scaleJob = [load, selectBands, &p] (bool notes)
+        {
+            return [load, selectBands, &p, notes]
+            {
+                load ("Vocal De-Harsh");
+                selectBands ("1", 1);
+                p.uiState.setProperty ("dynExpanded", false, nullptr);
+                p.uiState.setProperty ("piano", notes, nullptr);
+            };
+        };
+        auto dragScale = [] (float pixelsPerTick)
+        {
+            return [pixelsPerTick] (StEqEditor& e, int tick)
+            {
+                if (e.getBandPanel() == nullptr) return;
+                auto& s = e.getBandPanel()->getScale();
+                s.setPreference (st::FrequencyScale::Preference::automatic);
+                s.setSettleOnPeaks (true);
+                MouseSim m { s, {} };
+                const auto at = s.getMarkerPosition().translated (-60.0f, 16.0f);
+                const juce::ModifierKeys lb (juce::ModifierKeys::leftButtonModifier);
+                if (tick == 12) s.mouseDown (m.ev (at, lb));
+                if (tick > 12) s.mouseDrag (m.ev (at.translated (pixelsPerTick * (float) ((tick / 12) % 2 == 0 ? tick % 12 : 12 - tick % 12), 0.0f), lb, 1, true));
+            };
+        };
+        snap->jobs.push_back ({ scaleJob (false), "20_scale_fine", 1.0f, {}, dragScale (0.35f) });
+        snap->jobs.push_back ({ scaleJob (false), "21_scale_spectrum", 1.0f, {}, dragScale (5.0f) });
+        snap->jobs.push_back ({ scaleJob (true), "22_scale_notes_sweep", 1.0f, {}, dragScale (5.0f) });
+        snap->jobs.push_back ({ scaleJob (false), "23_scale_listen", 1.0f, {}, [] (StEqEditor& e, int tick) { if (tick == 10 && e.getBandPanel() != nullptr) e.getBandPanel()->setListening (true); } });
+        snap->jobs.push_back ({ scaleJob (false), "24_scale_dynamics", 1.0f, {}, [] (StEqEditor& e, int) { if (e.getBandPanel() != nullptr) e.getBandPanel()->getScale().edited (st::FrequencyScale::Edit::dynamics); } });
+        snap->jobs.push_back ({ [&p] { p.uiState.setProperty ("piano", false, nullptr); }, "25_end" });
         snap->startTimerHz (60);
     }
 };
@@ -2066,6 +2317,11 @@ int main (int argc, char** argv)
     juce::StringArray args (argv + 1, argc - 1);
     if (args.contains ("--video"))
         return runVideoRender (argc, argv);
+    if (args.contains ("--state-compat"))
+    {
+        juce::ScopedJuceInitialiser_GUI gui;
+        return runStateCompat (checks) == 0 ? 0 : 1;
+    }
     if (args.contains ("--snapshot"))
     {
         snapshotDir = juce::File (args[args.indexOf ("--snapshot") + 1]);

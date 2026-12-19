@@ -37,6 +37,12 @@ struct Eq
         const float outerR = R - juce::jmax (2.0f, R * 0.07f) - 1.5f, r = outerR * 0.87f, a = -0.75f;
         return knobCentre ("gain") + juce::Point<float> (std::sin (a) * r, -std::cos (a) * r);
     }
+    /** The Q grips at the ends of the scale's bracket (-1 left, 1 right). */
+    juce::Point<float> qGrip (int side) const
+    {
+        auto* panel = ed().getBandPanel();
+        return panel != nullptr ? d.pointIn (panel->getScale(), panel->getScale().getGripPosition (side)) : d.ptr.pos;
+    }
     juce::Point<float> shapeTab() const { return d.centreOf (d.findType<ShapeButton> ({}, ed().getBandPanel())); }
     juce::Point<float> islandButton (const juce::String& tip) const
     {
@@ -102,8 +108,8 @@ std::vector<Scene> scenes()
         dir.move ([e] { return e->onCurve (330.0f); }, 0.8);
         dir.doubleClick();
         dir.drag ([e] { return e->at (330.0f, -5.0f); }, 0.8);
-        dir.move ([e] { return e->knobCentre ("q"); }, 0.8);
-        dir.dragBy ({ 0.0f, -42.0f }, 0.7);
+        dir.move ([e] { return e->qGrip (1); }, 0.8);
+        dir.dragBy ({ -12.0f, 0.0f }, 0.7);   // the bracket's end: narrower
         dir.move ([e] { return e->onCurve (4800.0f); }, 0.9);
         dir.doubleClick();
         dir.drag ([e] { return e->at (4800.0f, 3.5f); }, 0.8);
@@ -131,7 +137,7 @@ std::vector<Scene> scenes()
         dir.move ([e] { return e->gainRim(); }, 0.9);
         dir.dragBy ({ 4.0f, 48.0f }, 1.1);   // the ring: dynamic range -12 dB
         dir.wait (0.6);
-        dir.move ([e] { return e->islandButton ("Show dynamics settings"); }, 0.8);
+        dir.move ([e] { return e->islandButton ("Dynamics settings"); }, 0.8);
         dir.click();
         dir.move ([e] { return e->at (1500.0f, 8.0f); }, 1.0);
         dir.wait (5.5);

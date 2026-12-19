@@ -125,14 +125,7 @@ EqDisplay::EqDisplay (StEqProcessor& p, bool isCompact) : proc (p), compact (isC
     pianoButton.setClickingTogglesState (false);
     pianoButton.setToggleState (piano, juce::dontSendNotification);
     pianoButton.setOnColour (st::Theme::get().curve);
-    pianoButton.onClick = [this]
-    {
-        piano = ! piano;
-        pianoButton.setToggleState (piano, juce::dontSendNotification);
-        proc.uiState.setProperty ("piano", piano, nullptr);
-        gridDirty = true;
-        repaint();
-    };
+    pianoButton.onClick = [this] { setPiano (! piano); };
     addAndMakeVisible (pianoButton);
 
     auto rb = std::make_unique<RangeBox>();
@@ -273,6 +266,15 @@ bool EqDisplay::advanceRange (double seconds)
     displayRange += (rangeTarget - displayRange) * (float) (1.0 - std::exp (-seconds * 9.0));
     rangeChanged();
     return true;
+}
+
+void EqDisplay::setPiano (bool on)
+{
+    piano = on;
+    pianoButton.setToggleState (piano, juce::dontSendNotification);
+    proc.uiState.setProperty ("piano", piano, nullptr);
+    gridDirty = true;
+    repaint();
 }
 
 void EqDisplay::setSketchMode (bool on)
@@ -610,7 +612,7 @@ void EqDisplay::rebuildCurves()
 void EqDisplay::frame (double dt)
 {
     bool changed = readParameters();
-    bool layersChanged = changed;
+    bool layersChanged = changed, liveChanged = false;   // live gains only move the total curve, not the bands' layer
     if (proc.refs.is3D() != mode3d)
     {
         mode3d = ! mode3d;
@@ -626,8 +628,8 @@ void EqDisplay::frame (double dt)
     {
         const float d = bands[(size_t) b].isDynamic() && bands[(size_t) b].isActive()
                           ? proc.bandMeter (b).dynDb.load (std::memory_order_relaxed) : 0.0f;
-        if (std::abs (d - liveDyn[(size_t) b]) > 0.04f) { liveDyn[(size_t) b] = d; layersChanged = true; }
-        else if (! juce::exactlyEqual (d, liveDyn[(size_t) b]) && juce::exactlyEqual (d, 0.0f)) { liveDyn[(size_t) b] = 0.0f; layersChanged = true; }
+        if (std::abs (d - liveDyn[(size_t) b]) > 0.04f) { liveDyn[(size_t) b] = d; liveChanged = true; }
+        else if (! juce::exactlyEqual (d, liveDyn[(size_t) b]) && juce::exactlyEqual (d, 0.0f)) { liveDyn[(size_t) b] = 0.0f; liveChanged = true; }
 
         if (bands[(size_t) b].isSpectral() && bands[(size_t) b].isActive() && proc.getEngine().isSpectralActive())
         {
@@ -639,11 +641,12 @@ void EqDisplay::frame (double dt)
                 const float a = src[i].load (std::memory_order_relaxed);
                 if (std::abs (a - dst[i]) > 0.01f || (juce::exactlyEqual (a, 0.0f) && ! juce::exactlyEqual (dst[i], 0.0f))) { dst[i] = a; moved = true; }
             }
-            if (moved) { ++specVersion[(size_t) b]; layersChanged = true; }
+            if (moved) { ++specVersion[(size_t) b]; liveChanged = true; }
         }
     }
     if (layersChanged) curvesDirty = true;
     if (curvesDirty) { rebuildCurves(); curveLayer = {}; changed = true; }
+    else if (liveChanged) { rebuildCurves(); changed = true; }
 
     // EQ scale: follows the bands (auto) or the fixed choice, animated
     if (! rangeReady)
@@ -764,14 +767,24 @@ void EqDisplay::paint (juce::Graphics& g)
     rebuildLayers (ps);
     const auto all = getLocalBounds().toFloat();
 
+    g.saveState();
+    if (frostAlpha > 0.999f && ! frostOutline.isEmpty())
+    {
+        // the island's frosted backdrop is opaque: what it covers needn't be drawn sharp first
+        // (a plain rectangle, well inside the rounded corners and the arch)
+        const auto covered = frostOutline.getBounds().withTrimmedTop (44.0f).withTrimmedBottom (20.0f).reduced (4.0f, 0.0f).toNearestInt();
+        if (! covered.isEmpty()) g.excludeClipRegion (covered);
+    }
     g.drawImage (gridLayer, all, juce::RectanglePlacement::stretchToFit);
     paintSpectrum (g);
     paintPreview (g);
     g.drawImage (curveLayer, all, juce::RectanglePlacement::stretchToFit);
+    paintTotals (g);
     paintGrab (g);
     paintDynHandles (g);
     paintTriggerBar (g);
     paintDots (g);
+    g.restoreState();
     paintFrost (g);
     paintReadout (g);
     if (! compact) paintMeter (g);
@@ -857,10 +870,10 @@ void EqDisplay::paintFrost (juce::Graphics& g)
 {
     if (frostAlpha < 0.01f || frostOutline.isEmpty()) return;
 
-    // Re-render what lies under the island at half resolution, blur it and draw it back inside the outline.
-    // The source area snaps to even pixels so the sampling phase stays put while the island glides.
-    constexpr int step = 2;
-    constexpr int radius = 1, passes = 2;   // sigma ~ 1.2 image px ~ 2.5 px at display scale: soft, still legible
+    // Re-render what lies under the island at quarter resolution, blur it and draw it back inside the outline.
+    // The source area snaps to multiples of 4 so the sampling phase stays put while the island glides.
+    constexpr int step = 4;
+    constexpr int radius = 1, passes = 2;   // sigma ~ 1.2 image px ~ 5 px at display scale: soft shapes behind smoked glass
     auto area = frostOutline.getBounds().getSmallestIntegerContainer().expanded (step * (radius * passes + 2));
     area.setX (area.getX() - ((area.getX() % step) + step) % step);
     area.setY (area.getY() - ((area.getY() % step) + step) % step);
@@ -885,12 +898,11 @@ void EqDisplay::paintFrost (juce::Graphics& g)
             {
                 const auto all = getLocalBounds().toFloat();
                 fg.drawImage (gridLayer, all, juce::RectanglePlacement::stretchToFit);
-                paintSpectrum (fg);
-                fg.drawImage (curveLayer, all, juce::RectanglePlacement::stretchToFit);
+                paintSpectrum (fg, false);   // the threads would blur away
+                paintTotals (fg);
             }
             else if (getView() == View::threeD) paint3D (fg);
             else paintTop (fg);
-            paintDots (fg);
         }
         boxBlur (frostImage, radius, passes);
     }
@@ -963,20 +975,20 @@ void EqDisplay::paintGrid (juce::Graphics& g)
     }
 }
 
-void EqDisplay::paintSpectrum (juce::Graphics& g)
+void EqDisplay::paintSpectrum (juce::Graphics& g, bool threads)
 {
     const auto& t = st::Theme::get();
     const float range = AnalyzerSettings::ranges[analyzer.rangeIndex];
     auto area = juce::Rectangle<float> (plot.getX(), analyzerY (0.0f), plot.getWidth(), analyzerY (-range) - analyzerY (0.0f));
 
     g.saveState();
-    g.reduceClipRegion (plot.withRight (juce::jmin (plot.getRight(), xForHz ((float) (sampleRate * 0.5) * 0.985f))).toNearestInt());
+    g.reduceClipRegion (plot.withBottom (plot.getBottom() - 18.0f).withRight (juce::jmin (plot.getRight(), xForHz ((float) (sampleRate * 0.5) * 0.985f))).toNearestInt());
 
-    // pre: a darker filled area; post: light line with a faint fill; side chain: cool line
+    // pre: a faint shape behind; side chain: a cool line; post: a solid grey body with a few threads under its edge
     if (analyzer.pre)
     {
         auto pre = preSpectrum->createPath (area, -range, 0.0f, minHz, maxHz, true);
-        g.setColour (juce::Colours::white.withAlpha (0.07f));
+        g.setColour (juce::Colour (0xff8d8b96).withAlpha (analyzer.post ? 0.1f : 0.2f));
         g.fillPath (pre);
     }
     if (analyzer.sidechain)
@@ -987,12 +999,34 @@ void EqDisplay::paintSpectrum (juce::Graphics& g)
     }
     if (analyzer.post)
     {
+        const juce::Colour body (0xff8d8b96);
         auto fill = postSpectrum->createPath (area, -range, 0.0f, minHz, maxHz, true);
-        g.setColour (t.spectrum.withAlpha (0.08f));
+        g.setGradientFill (juce::ColourGradient (body.withAlpha (0.36f), 0.0f, area.getY() + area.getHeight() * 0.35f, body.withAlpha (0.17f), 0.0f, area.getBottom(), false));
         g.fillPath (fill);
         auto line = postSpectrum->createPath (area, -range, 0.0f, minHz, maxHz, false);
-        g.setColour (t.spectrum.withAlpha (0.5f));
+        g.setColour (t.spectrum.withAlpha (0.62f));
         g.strokePath (line, juce::PathStrokeType (1.0f, juce::PathStrokeType::curved));
+        if (threads && ! compact)
+        {
+            // each thread is the same line, a little lower and flatter
+            // (thinned out to a point every 1.5 px: they are faint, and five full outlines would cost more than everything else here)
+            static constexpr float alphas[] = { 0.22f, 0.16f, 0.11f, 0.07f, 0.04f };
+            juce::Path thin;
+            float lastX = -1.0e6f;
+            for (juce::PathFlatteningIterator it (line, {}, 0.6f); it.next();)
+            {
+                if (thin.isEmpty()) thin.startNewSubPath (it.x1, it.y1);
+                if (it.x2 - lastX < 1.5f) continue;
+                thin.lineTo (it.x2, it.y2);
+                lastX = it.x2;
+            }
+            for (int k = 0; k < 5; ++k)
+            {
+                const float squash = 1.0f - 0.035f * (float) (k + 1);
+                g.setColour (t.spectrum.withAlpha (alphas[k]));
+                g.strokePath (thin, juce::PathStrokeType (0.9f), juce::AffineTransform::scale (1.0f, squash, 0.0f, area.getBottom()).translated (0.0f, 7.2f * (float) (k + 1)));
+            }
+        }
         if (analyzer.collisions && collisionRef != nullptr)
             paintCollisions (g, area, range);
     }
@@ -1056,13 +1090,14 @@ void EqDisplay::paintCollisions (juce::Graphics& g, juce::Rectangle<float> area,
 
 void EqDisplay::paintCurves (juce::Graphics& g)
 {
+    // woven bands: a faint fill, evenly spaced threads (scaled copies of the curve) and the curve itself
     const auto& t = st::Theme::get();
-    const float y0 = yForDb (0.0f);
-    const float r = displayRange;
+    const float y0 = yForDb (0.0f), r = displayRange;
     auto clampDb = [r] (float db) { return juce::jlimit (-r * 6.0f, r * 2.0f, db); };   // far enough to leave the plot (clipped)
     auto pathOf = [&] (const std::array<float, kPoints>& db)
     {
         juce::Path path;
+        path.preallocateSpace (kPoints * 3 + 8);
         for (int i = 0; i < kPoints; ++i)
         {
             const float y = yForDb (clampDb (db[(size_t) i]));
@@ -1070,12 +1105,19 @@ void EqDisplay::paintCurves (juce::Graphics& g)
         }
         return path;
     };
+    auto close = [&] (juce::Path area)
+    {
+        area.lineTo (xs[kPoints - 1], y0);
+        area.lineTo (xs[0], y0);
+        area.closeSubPath();
+        return area;
+    };
 
+    const auto clip = plot.withBottom (plot.getBottom() - 18.0f);
     g.saveState();
-    g.reduceClipRegion (plot.withBottom (plot.getBottom() - 18.0f).toNearestInt());
+    g.reduceClipRegion (clip.toNearestInt());
 
-    // band areas: unselected first, selected on top
-    for (int pass = 0; pass < 2; ++pass)
+    for (int pass = 0; pass < 2; ++pass)   // selected on top
         for (int b = 0; b < kMaxBands; ++b)
         {
             const auto& p = bands[(size_t) b];
@@ -1085,65 +1127,139 @@ void EqDisplay::paintCurves (juce::Graphics& g)
             if ((pass == 1) != sel) continue;
 
             const float s = selectAmt[(size_t) b].current, h = hoverAmt[(size_t) b].current;
+            const float live = p.isActive() ? 1.0f : 0.45f;
             const int solo = proc.soloBand.load();
             const auto col = (p.isActive() ? bandColour (b) : t.textFaint).withMultipliedAlpha (solo >= 0 && solo != b ? 0.3f : 1.0f);
             const auto line = pathOf (c.db);
 
-            juce::Path area;
-            if (c.hasRange)
+            g.setColour (col.withAlpha ((0.06f + 0.11f * s + 0.05f * h) * live));
+            g.fillPath (close (line));
+
+            // threads: invisible at 0 dB, so only the part of the curve that is off it is drawn
+            const int threads = compact ? (sel ? 3 : 2) : (sel ? 9 : 6);
+            float top = y0, bottom = y0;
+            for (int i = 0; i < kPoints; ++i)
             {
-                // dynamic band: the area between the static curve and the range curve
-                area = line;
-                for (int i = kPoints - 1; i >= 0; --i) area.lineTo (xs[(size_t) i], yForDb (clampDb (c.rangeDb[(size_t) i])));
-                area.closeSubPath();
-                g.setColour (col.withAlpha ((p.isActive() ? 0.30f : 0.12f) + 0.25f * s + 0.10f * h));
-                g.fillPath (area);
+                const float y = juce::jlimit (clip.getY(), clip.getBottom(), yForDb (clampDb (c.db[(size_t) i])));
+                top = juce::jmin (top, y);
+                bottom = juce::jmax (bottom, y);
             }
-            else
+            const float reach = juce::jmax (y0 - top, bottom - y0);
+            if (reach > 6.0f)
             {
-                area = line;
-                area.lineTo (xs[kPoints - 1], y0);
-                area.lineTo (xs[0], y0);
-                area.closeSubPath();
-                const float peakDb = c.db[(size_t) (std::max_element (c.db.begin(), c.db.end(), [] (float a, float b2) { return std::abs (a) < std::abs (b2); }) - c.db.begin())];
-                const float yPeak = yForDb (clampDb (peakDb));
-                const float a = (p.isActive() ? 0.11f : 0.04f) + 0.24f * s + 0.10f * h;
-                g.setGradientFill (juce::ColourGradient (col.withAlpha (a), 0.0f, yPeak, col.withAlpha (a * 0.35f), 0.0f, y0, false));
-                g.fillPath (area);
+                juce::Path weave;
+                for (int k = 1; k < threads; ++k)
+                {
+                    const float u = (float) k / (float) threads;
+                    bool open = false;
+                    for (int i = 0; i < kPoints; i += 2)
+                    {
+                        const float y = yForDb (clampDb (c.db[(size_t) i] * u));
+                        if (std::abs (y - y0) < 0.6f) { open = false; continue; }
+                        if (open) weave.lineTo (xs[(size_t) i], y); else weave.startNewSubPath (xs[(size_t) i], y);
+                        open = true;
+                    }
+                }
+                const float a = (0.1f + 0.1f * s + 0.05f * h) * live;
+                juce::ColourGradient fade (col.withAlpha (a), 0.0f, y0 - reach, col.withAlpha (a), 0.0f, y0 + reach, false);
+                fade.addColour (0.49, col.withAlpha (a * 0.35f));
+                fade.addColour (0.5, col.withAlpha (a * 0.2f));
+                fade.addColour (0.51, col.withAlpha (a * 0.35f));
+                g.setGradientFill (fade);
+                g.strokePath (weave, juce::PathStrokeType (0.9f));
             }
 
-            g.setColour (col.withAlpha (sel ? 0.95f : (0.35f + 0.4f * h) * (p.isActive() ? 1.0f : 0.5f)));
-            g.strokePath (line, juce::PathStrokeType (sel ? 1.6f : 1.1f, juce::PathStrokeType::curved));
             if (c.hasRange)
             {
-                g.setColour (col.withAlpha (sel ? 0.6f : 0.3f));
-                g.strokePath (pathOf (c.rangeDb), juce::PathStrokeType (1.0f, juce::PathStrokeType::curved));
+                // dynamic band: where the range can take it, a soft fill up to a dotted curve
+                auto span = line;
+                for (int i = kPoints - 1; i >= 0; --i) span.lineTo (xs[(size_t) i], yForDb (clampDb (c.rangeDb[(size_t) i])));
+                span.closeSubPath();
+                g.setColour (col.withAlpha ((0.10f + 0.14f * s + 0.06f * h) * live));
+                g.fillPath (span);
+                juce::Path dotted;
+                const float dashes[] = { 1.5f, 4.0f };
+                juce::PathStrokeType (1.3f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded).createDashedStroke (dotted, pathOf (c.rangeDb), dashes, 2);
+                g.setColour (col.withAlpha (sel ? 0.8f : 0.4f));
+                g.fillPath (dotted);
             }
+
+            // the outline eases off where the band does nothing, so the zero line stays quiet
+            const float a = sel ? 0.95f : juce::jmin (1.0f, 0.6f + 0.35f * h) * live;
+            constexpr int stops = 48;
+            auto inkAt = [&] (int i) { return col.withAlpha (a * (0.22f + 0.78f * juce::jmin (1.0f, std::abs (yForDb (clampDb (c.db[(size_t) i])) - y0) / 14.0f))); };
+            juce::ColourGradient ink (inkAt (0), xs[0], 0.0f, inkAt (kPoints - 1), xs[kPoints - 1], 0.0f, false);
+            for (int k = 1; k < stops; ++k) ink.addColour ((double) k / stops, inkAt (k * (kPoints - 1) / stops));
+            g.setGradientFill (ink);
+            g.strokePath (line, juce::PathStrokeType (1.1f + 0.4f * s, juce::PathStrokeType::curved));
         }
+    g.restoreState();
+}
 
-    // total curve(s): crisp yellow
+juce::ColourGradient EqDisplay::curveTint (float alpha) const
+{
+    const auto base = st::Theme::get().curve;
+    const float x0 = plot.getX(), x1 = plot.getRight();
+    juce::ColourGradient c (base.withAlpha (alpha), x0, 0.0f, base.withAlpha (alpha), x1, 0.0f, false);
+    constexpr int stops = 40;
+    c.clearColours();
+    for (int k = 0; k <= stops; ++k)
+    {
+        const int i = juce::jmin (kPoints - 1, k * (kPoints - 1) / stops);
+        float sum = 1.5f, r = 0.0f, gr = 0.0f, b = 0.0f;   // the 1.5 dB keeps the curve neutral where nothing much happens
+        for (int n = 0; n < kMaxBands; ++n)
+        {
+            if (! bands[(size_t) n].isActive() || ! curves[(size_t) n].valid) continue;
+            const float w = juce::jmin (12.0f, std::abs (curves[(size_t) n].liveDb[(size_t) i]));
+            if (w < 0.05f) continue;
+            const auto col = bandColour (n);
+            r += w * col.getFloatRed(); gr += w * col.getFloatGreen(); b += w * col.getFloatBlue();
+            sum += w;
+        }
+        const float m = 0.38f, keep = 1.0f - m * (sum - 1.5f) / sum;
+        c.addColour ((double) k / stops, juce::Colour::fromFloatRGBA (base.getFloatRed() * keep + m * r / sum, base.getFloatGreen() * keep + m * gr / sum,
+                                                                     base.getFloatBlue() * keep + m * b / sum, alpha));
+    }
+    return c;
+}
+
+void EqDisplay::paintTotals (juce::Graphics& g)
+{
+    // the total curve is what you hear (live dynamic gains included): warm white, tinted by the bands it passes
+    const float r = displayRange;
+    auto yAt = [&] (int k, int i) { return yForDb (juce::jlimit (-r * 6.0f, r * 2.0f, totals[(size_t) k][(size_t) i])); };
+    g.saveState();
+    g.reduceClipRegion (plot.withBottom (plot.getBottom() - 18.0f).toNearestInt());
     for (int k = totalsCount - 1; k >= 0; --k)
     {
-        const auto path = pathOf (totals[(size_t) k]);
-        // channel colours: stereo yellow; left white / right red; mid green / side blue
+        juce::Path path;
+        path.preallocateSpace (kPoints * 3 + 8);
+        for (int i = 0; i < kPoints; ++i)
+            if (i == 0) path.startNewSubPath (xs[0], yAt (k, 0)); else path.lineTo (xs[(size_t) i], yAt (k, i));
+
+        // soft shadow under the line
+        const juce::Colour dark (0xff08070a);
+        for (auto [dy, width, a] : { std::tuple<float, float, float> { 2.6f, 6.0f, 0.16f }, { 1.6f, 3.6f, 0.3f } })
+        {
+            g.setColour (dark.withAlpha (a));
+            g.strokePath (path, juce::PathStrokeType (width, juce::PathStrokeType::curved, juce::PathStrokeType::rounded), juce::AffineTransform::translation (0.0f, dy));
+        }
+
+        // channel colours: stereo warm white; left white / right red; mid green / side blue
         const auto& lab = totalsLabels[k];
-        const auto col = totalsCount == 1 ? t.curve
-                       : lab == "L" ? juce::Colour (0xffeeeef2)
+        const auto col = lab == "L" ? juce::Colour (0xffeeeef2)
                        : lab == "R" ? juce::Colour (0xffef5350)
                        : lab == "M" ? juce::Colour (0xff5ccf72)
                        : juce::Colour (0xff4f9cf0);
-        g.setColour (juce::Colours::black.withAlpha (0.35f));
-        g.strokePath (path, juce::PathStrokeType (3.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        g.setColour (col);
-        g.strokePath (path, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        if (totalsCount == 1) g.setGradientFill (curveTint (1.0f)); else g.setColour (col);
+        g.strokePath (path, juce::PathStrokeType (1.7f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
         if (totalsCount > 1)
         {
             const int i = (int) (kPoints * 0.86f);
-            const float y = yForDb (clampDb (totals[(size_t) k][(size_t) i]));
             g.setFont (st::fonts::semibold (10.0f));
             g.setColour (col.withAlpha (0.9f));
-            g.drawText (totalsLabels[k], juce::Rectangle<float> (xs[(size_t) i] - 6.0f, y - (k == 0 ? 18.0f : -4.0f), 14.0f, 14.0f),
+            g.drawText (totalsLabels[k], juce::Rectangle<float> (xs[(size_t) i] - 6.0f, yAt (k, i) - (k == 0 ? 18.0f : -4.0f), 14.0f, 14.0f),
                         juce::Justification::centred, false);
         }
     }
@@ -1219,33 +1335,21 @@ void EqDisplay::paintDots (juce::Graphics& g)
             const float s = selectAmt[(size_t) b].current, h = hoverAmt[(size_t) b].current;
             const auto col = p.bypass ? bandColour (b).withSaturation (0.15f).darker (0.3f) : bandColour (b);
 
-            // soft glow when hovered / selected
+            // small and quiet: a dark centre with a ring in the band's colour; selected, it fills with the colour
+            // and gets a thin light edge and a faint halo
+            const float r = 3.2f + 1.7f * s + 0.7f * h;
+            auto circle = [c] (float radius) { return juce::Rectangle<float> (2.0f * radius, 2.0f * radius).withCentre (c); };
             if (s + h > 0.01f)
             {
-                g.setColour (col.withAlpha (0.22f * juce::jmax (s, h)));
-                g.fillEllipse (juce::Rectangle<float> (22.0f, 22.0f).withCentre (c));
+                g.setColour (col.withAlpha (0.2f * juce::jmax (s, 0.8f * h)));
+                g.fillEllipse (circle (r + 3.4f));
             }
-
-            const float r = 4.8f + 2.6f * s + 0.8f * h;
-            const auto dot = juce::Rectangle<float> (r * 2.0f, r * 2.0f).withCentre (c);
-            g.setColour (juce::Colours::black.withAlpha (0.5f));
-            g.fillEllipse (dot.expanded (1.0f).translated (0.0f, 0.8f));
-
-            if (s > 0.01f)
-            {
-                // selected: white ring around the band colour
-                g.setColour (juce::Colours::white.withAlpha (0.95f));
-                g.fillEllipse (dot);
-                g.setColour (col);
-                g.fillEllipse (dot.reduced (2.2f * s + 0.01f));
-            }
-            else
-            {
-                g.setColour (col);
-                g.fillEllipse (dot);
-                g.setColour (juce::Colours::white.withAlpha (0.25f));
-                g.drawEllipse (dot.reduced (0.5f), 0.8f);
-            }
+            g.setColour (juce::Colour (0xff131216).withAlpha (0.85f * (1.0f - 0.5f * s)));
+            g.fillEllipse (circle (r + 1.3f));
+            g.setColour (juce::Colour (0xff19181c).interpolatedWith (col, s));
+            g.fillEllipse (circle (r));
+            g.setColour (col.interpolatedWith (juce::Colour (0xfff7f3ee), s));
+            g.drawEllipse (circle (r), 1.45f - 0.15f * s);
 
             if (p.place != Placement::stereo)
             {
@@ -1622,7 +1726,8 @@ void EqDisplay::beginBandDrag (const juce::MouseEvent& e)
     dragStart = e.position;
     dragDbAccum = 0.0f;
     lastDragY = e.position.y;
-    lastDragPos = e.position;
+    lastDragPos = lastReportPos = e.position;
+    dragPixelsX = dragPixelsY = 0.0f;
     axisLocked = false;
     dragStarts.clear();
     proc.undoManager.beginNewTransaction ("Move bands");
@@ -1637,8 +1742,23 @@ void EqDisplay::beginBandDrag (const juce::MouseEvent& e)
     }
 }
 
+void EqDisplay::reportEdit (int b, Edit what, float pixels)
+{
+    if (onBandEdited) onBandEdited (b, what, pixels);
+}
+
 void EqDisplay::applyBandDrag (const juce::MouseEvent& e)
 {
+    {
+        // a band drag changes frequency and gain at once: tell the island about the one it mostly changes
+        const auto step = e.position - lastReportPos;
+        lastReportPos = e.position;
+        dragPixelsX = dragPixelsX * 0.85f + std::abs (step.x);
+        dragPixelsY = dragPixelsY * 0.85f + std::abs (step.y);
+        if (e.mods.isCommandDown() && dragPixelsY > dragPixelsX) reportEdit (primary, Edit::q, step.y);
+        else if (dragPixelsX > dragPixelsY * 0.7f) reportEdit (primary, Edit::frequency, std::abs (step.x) * (e.mods.isShiftDown() ? 0.15f : 1.0f));
+        else reportEdit (primary, Edit::gain, step.y);
+    }
     const float fine = e.mods.isShiftDown() ? 0.15f : 1.0f;
     float dx = (e.position.x - dragStart.x) * fine;
     float dy = (e.position.y - dragStart.y) * fine;
@@ -1815,7 +1935,7 @@ void EqDisplay::mouseDown (const juce::MouseEvent& e)
 {
     grabKeyboardFocus();
     if (entry != nullptr) commitEntry (false);
-    dragStart = e.position;
+    dragStart = lastReportPos = e.position;
 
     if (const int vb = viewButtonAt (e.position); vb >= 0)
     {
@@ -2018,6 +2138,9 @@ void EqDisplay::mouseDrag (const juce::MouseEvent& e)
     {
         const float dy = dragStart.y - e.position.y;
         const float fine = e.mods.isShiftDown() ? 0.2f : 1.0f;
+        const float stepY = lastReportPos.y - e.position.y;
+        lastReportPos = e.position;
+        reportEdit (readoutBand, valuePart == Part::freq ? Edit::frequency : (valuePart == Part::gain ? Edit::gain : Edit::q), std::abs (stepY) * 2.0f * fine);
         if (valuePart == Part::freq)      setPlain (readoutBand, "freq", juce::jlimit (minHz, maxHz, valueStart * std::exp2 (dy * fine / 60.0f)));
         else if (valuePart == Part::gain) setPlain (readoutBand, "gain", juce::jlimit (-30.0f, 30.0f, valueStart + dy * fine * 0.1f));
         else if (valuePart == Part::q)    setPlain (readoutBand, "q", juce::jlimit (0.025f, 40.0f, valueStart * std::exp2 (dy * fine / 80.0f)));
@@ -2028,6 +2151,8 @@ void EqDisplay::mouseDrag (const juce::MouseEvent& e)
     {
         const float fine = e.mods.isShiftDown() ? 0.2f : 1.0f;
         const float x = xForHz (valueStart) + (e.position.x - dragStart.x) * fine;
+        reportEdit (readoutBand, Edit::frequency, std::abs (e.position.x - lastReportPos.x) * fine);
+        lastReportPos = e.position;
         setPlain (readoutBand, "freq", juce::jlimit (minHz, maxHz, hzForX (x)));
         if (st::dsp::eq::hasQ (bands[(size_t) readoutBand].shape))
             setPlain (readoutBand, "q", juce::jlimit (0.025f, 40.0f, valueStart2 * std::exp2 ((dragStart.y - e.position.y) * fine / 80.0f)));
@@ -2094,6 +2219,7 @@ void EqDisplay::mouseDrag (const juce::MouseEvent& e)
             dragDbAccum -= (e.position.y - lastDragY) * fine / pxPerDb / scale;
             lastDragY = e.position.y;
             setPlain (s.band, "dyn_range", juce::jlimit (-30.0f, 30.0f, s.range + dragDbAccum));
+            reportEdit (s.band, Edit::dynamics, 0.0f);
             break;
         }
 
@@ -2191,6 +2317,7 @@ void EqDisplay::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWhee
         if (part == Part::freq)      proc.setBandValue (readoutBand, "freq", juce::jlimit (minHz, maxHz, p.freq * std::exp2 (d * 0.5f)));
         else if (part == Part::gain) proc.setBandValue (readoutBand, "gain", juce::jlimit (-30.0f, 30.0f, p.gain + d * 3.0f));
         else                         proc.setBandValue (readoutBand, "q", juce::jlimit (0.025f, 40.0f, p.q * std::exp2 (d)));
+        reportEdit (readoutBand, part == Part::freq ? Edit::frequency : (part == Part::gain ? Edit::gain : Edit::q), std::abs (d) * 60.0f);
         readParameters();
         return;
     }
@@ -2218,7 +2345,10 @@ void EqDisplay::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWhee
             proc.setBandValue (t, "dyn_range", juce::jlimit (-30.0f, 30.0f, p.dynRange - dy * 3.0f * fine));
         }
         else if (e.mods.isAltDown() && st::dsp::eq::hasGain (p.shape))
+        {
             proc.setBandValue (t, "dyn_range", juce::jlimit (-30.0f, 30.0f, p.dynRange + dy * 4.0f * fine));
+            reportEdit (t, Edit::dynamics, 0.0f);
+        }
         else if (e.mods.isCommandDown() && st::dsp::eq::hasGain (p.shape))
             proc.setBandValue (t, "gain", juce::jlimit (-30.0f, 30.0f, p.gain + dy * 4.0f * fine));
         else if ((p.shape == Shape::lowCut || p.shape == Shape::highCut) && ! e.mods.isShiftDown())
@@ -2227,7 +2357,10 @@ void EqDisplay::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWhee
             proc.setBandValue (t, "slope", (float) juce::jlimit (0, 9, p.slope + step));
         }
         else
+        {
             proc.setBandValue (t, "q", juce::jlimit (0.025f, 40.0f, p.q * std::exp2 (dy * 1.5f * fine)));
+            reportEdit (t, Edit::q, 0.0f);
+        }
     }
 }
 

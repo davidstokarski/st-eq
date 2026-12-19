@@ -22,8 +22,8 @@ StEqProcessor::StEqProcessor()
     presets.keepParameters = { ids::mode3d };
     ab.keepParameters = { ids::mode3d };
 
-    // ST EQ identity: a neutral, slightly violet charcoal display (instead of ST Sat's red haze), a saturated
-    // yellow response curve and a light-grey analyser, like a modern Pro-style EQ.
+    // ST EQ identity: a neutral, slightly violet charcoal display (instead of ST Sat's red haze), a warm white
+    // response curve that picks up the bands' colours, and a light-grey analyser.
     auto& theme = st::Theme::get();
     theme.displayTop  = juce::Colour (0xff27252c);
     theme.displayGlow = juce::Colour (0xff3b3a43);
@@ -36,7 +36,7 @@ StEqProcessor::StEqProcessor()
     theme.strokeSoft = juce::Colour (0xff201f24);
     theme.glassPanel = juce::Colour (0xa8292830);
     theme.spectrum = juce::Colour (0xffd9d7e0);
-    theme.curve = juce::Colour (0xfff5d240);
+    theme.curve = juce::Colour (0xfff5f1ec);
     st::Knob::setDoubleClickEntersValue (true);   // Pro-style knobs: double-click types a value, Cmd-click resets
     for (auto& id : modeParameterIds()) apvts.addParameterListener (id, this);
 }

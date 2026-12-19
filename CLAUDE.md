@@ -31,7 +31,7 @@ Plugin-specific notes:
   near floor (`pushWaterfall`); the axis gizmo under the view buttons orbits it (uiState `camYaw` / `camPitch`,
   double-click resets). The Top view shows the same history as ridgelines. New instances open in the Front view.
   Keep the paint cost in check (tests: "3D / Top view with the analyser waterfall").
-  Island: Depth knob (the island widens in 3D mode).
+  Island: Depth knob (only there in 3D mode).
 - Instances: `Source/ui/Instances.*` — `InstanceHub` (other ST EQs via `st::InstanceRegistry`, their spectra through
   the analyser history tap, collisions) and `EqStrip` (ST EQ's module in the shell's `st::MultiView`: a compact,
   fully editable `EqDisplay (proc, true)` + bypass switch). The multiview (all ST plug-ins, by track) is the shell's;
@@ -40,13 +40,25 @@ Plugin-specific notes:
 - EQ Sketch / EQ Match share the band fitter in `Source/dsp/Sketch.*`.
 - UI: `Source/ui/EqDisplay.*` (display + all band interaction), `Source/ui/BandIsland.*` (the floating band
   controls; dynamics expand inline), `Source/ui/Panels.*` (EQ Match and output popovers, bottom bar), `Source/PluginEditor.*`.
-  The look follows Pro-Q 4's band controls and display closely (measured from FabFilter's help screenshots);
-  keep it that way, without FabFilter names or logos. The island is dark, cool, nearly opaque glass: the display
-  draws a blurred copy of itself (and the window backdrop) inside the island's outline (`EqDisplay::setFrost`, fed by
-  the editor every frame), the island tints it. Shape / placement tabs and the power / delete tiles sit flush with
-  the edges and corners; knobs use the shell's `st::Knob::Look::flat`; the dynamics tab is a soft lift inside the
-  outline ending in a smooth bowed edge (the top edge itself is one tangent-continuous curve). The island uses its own neutral greys (`ink` in BandIsland.cpp), not the warm theme text. ST EQ uses a neutral graphite theme (set in the processor
-  constructor) instead of ST Sat's red display.
+  ST EQ has its own look and must keep it: don't model it on another company's plug-in. Neutral graphite (set in the
+  processor constructor), woven band curves (a faint fill and a few thin scaled copies, `paintCurves`), a fine warm
+  white total line tinted by the bands it passes (`paintTotals`, `curveTint`), small ring dots, a grey analyser with
+  threads under its edge, the white ST mark.
+- The island (`BandPanel`) is smoked glass with an arched top. It is laid out in design units (origin: its middle and
+  the top of the arch; `kScale`). The display draws a blurred copy of itself inside the island's outline
+  (`EqDisplay::setFrost`, fed by the editor every frame) and skips what that covers; the island tints it. Frequency and
+  Q are not knobs: they live on the arch in `st::FrequencyScale`. Gain (with the dynamic range on its rim) and Depth
+  (3D mode only) are `Knob::Look::glass`; only the range marker is white. The dynamics button opens the dynamics
+  section in place and never changes the sound; the headphones latch the band's solo until clicked again, the island
+  closes or the window does. Island colours are `ink` in BandIsland.cpp, not the warm theme text.
+- Frequency scale: range and Q at rest and while Q, gain or dynamics change; fine for small moves; spectrum while
+  sweeping; notes as a toggle (uiState `piano`, shared with the display's keyboard). The display reports its own drags
+  and scrolls through `onBandEdited`. Settings menu > Frequency Scale pins a view (`eqScaleView`) and switches settling
+  onto peaks (`eqScaleSettle`); both are per-user settings, not part of the session.
+- Saved sessions are a promise: `tests/StateCompat.cpp` (`--state-compat`, also in the full run) loads states, presets and
+  reference audio captured from the released 0.1.0 / 0.1.1 binaries (`tests/fixtures/`, see its README). New parameters
+  go at the end with `ParameterID { id, 2 }` and a default that leaves the sound alone; the editor must not write
+  parameters when it opens; never reuse a uiState key. Capture fixtures for each new release.
 - Verify: `StEqPluginTests` (responses per mode vs analog, latency, dynamics, stress, state, CPU, UI paint cost),
   `StEqPluginTests --snapshot <dir>` (look at the PNGs), `auval -v aufx Steq StAu`.
 - Website videos: `StEqPluginTests --video <dir> [scene ...]` (`tests/VideoRender.cpp`, on the shell's

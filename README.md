@@ -26,9 +26,12 @@ macOS (Apple Silicon + Intel). Built on [st-shell](https://github.com/davidstoka
   Linear Phase (Low … Maximum resolution, 4k–64k taps)
 - **Per-band stereo placement**: stereo, left, right, mid, side — split a band into L/R or M/S pairs in one click
 - **Dynamic EQ** on every bell / shelf / tilt band: drag the ring around Gain (or the ▲▼ handle in the display) for
-  the range; the island's dynamics tab expands in place with an auto / manual threshold meter, attack / release,
+  the range; the dynamics button on the island opens the section in place with an auto / manual threshold meter, attack / release,
   band or free trigger range (drag its handles in the display), external side chain and audition
-- **Spectral dynamics**: switch a dynamic band to spectral (the bars icon on its dynamics tab, Alt-Shift-click to
+- **Adaptive frequency scale** along the top of the band island: at rest it shows the band's true width (drag its ends
+  for Q); small moves open it up for fine tuning; sweeping brings up the live spectrum and settles onto peaks. Add a
+  keyboard with note snapping, or pin one view in Settings > Frequency Scale
+- **Spectral dynamics**: switch a dynamic band to spectral (the bars icon in its dynamics section, Alt-Shift-click to
   create one, or the band menu) and each frequency inside it is compressed / expanded on its own — resonances that
   come and go are tamed without touching the rest of the band. Density and Tilt in the expanded section;
   linear phase (adds the processing resolution's FFT size of latency)
@@ -56,13 +59,14 @@ macOS (Apple Silicon + Intel). Built on [st-shell](https://github.com/davidstoka
 |---|---|
 | Create a band | double-click the display (far left / right = cuts, below the range = notch), or drag the curve (ends = shelves) |
 | Move / gain | drag a dot (Shift = fine, Alt = lock axis); multiple selected bands move together |
-| Q | mouse wheel over a dot (cut filters: slope steps), Cmd-drag |
+| Q | drag the ends of the bracket on the island's scale, mouse wheel over a dot (cut filters: slope steps), Cmd-drag |
+| Frequency | drag the island's scale like a tape, or scroll on it (Shift = fine, and between notes); double-click to type |
 | Dynamic range | Alt + wheel, drag the range handle, or drag the ring around Gain |
 | Select | click, Cmd-click to add, Shift-click for a range, drag a rectangle; Cmd-A all |
 | Bypass / shape / slope | Alt-click / Cmd-Alt-click / Alt-Shift-click a dot |
 | Type a value | double-click a dot or a knob (Hz, `2k`, notes like `A4`, `C#2+13`; gains also `2x`, `50%`; Tab for gain and Q) |
 | Reset a knob | Cmd-click (or Alt-click) |
-| Solo a band | hold the headphones in the parameter display; drag to move the band while listening |
+| Solo a band | hold the headphones in the parameter display; drag to move the band while listening. The island's headphones stay on until clicked again |
 | Spectral band | Alt-Shift-double-click / drag the curve, or "Spectral Dynamics" in the band menu |
 | Delete | Delete / Backspace, × on the band island |
 | Copy / paste | Cmd-C / Cmd-V, or right-click |

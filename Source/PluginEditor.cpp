@@ -6,6 +6,7 @@ StEqEditor::StEqEditor (StEqProcessor& p)
     : EditorBase (p, designWidth, designHeight), proc (p), display (p), footer (p), hub (p)
 {
     header.setProductName ("EQ");
+    header.setLogoColour (juce::Colours::white);
     header.setMultiViewCallback ([this] { toggleInstances(); });   // multiview button (left of the gear), like the other ST plug-ins
     header.extendSettingsMenu = [this] (juce::PopupMenu& m)
     {
@@ -18,6 +19,32 @@ StEqEditor::StEqEditor (StEqProcessor& p)
             safe->proc.setValue (steq::ids::mode3d, on ? 0.0f : 1.0f);
             if (! on) safe->display.setView (steq::EqDisplay::View::threeD);
         });
+
+        // the band island's frequency scale: which view it shows, shared by every ST EQ of this user
+        juce::PopupMenu scale;
+        const int view = scaleView();
+        const juce::StringArray names { "Automatic", "Always Range and Q", "Always Fine", "Always Spectrum" };
+        for (int i = 0; i < names.size(); ++i)
+        {
+            scale.addItem (names[i], true, view == i, [safe = juce::Component::SafePointer<StEqEditor> (this), i]
+            {
+                st::userSettings::setInt (scaleViewKey, i);
+                if (safe != nullptr) safe->applyScaleSettings();
+            });
+            if (i == 0) scale.addSeparator();
+        }
+        scale.addSeparator();
+        const bool settle = st::userSettings::getBool (settleKey, true);
+        scale.addItem ("Settle onto Peaks", true, settle, [safe = juce::Component::SafePointer<StEqEditor> (this), settle]
+        {
+            st::userSettings::setBool (settleKey, ! settle);
+            if (safe != nullptr) safe->applyScaleSettings();
+        });
+        scale.addItem ("Show Notes", true, display.isPiano(), [safe = juce::Component::SafePointer<StEqEditor> (this)]
+        {
+            if (safe != nullptr) safe->display.setPiano (! safe->display.isPiano());
+        });
+        m.addSubMenu ("Frequency Scale", scale);
     };
 
     auto& content = getContent();
@@ -36,6 +63,15 @@ StEqEditor::StEqEditor (StEqProcessor& p)
     display.onMatchRequested = [this] { toggleMatch(); };
     display.onSelectionChanged = [this] { updatePanel(); };
     display.onFrame = [this] (double dt) { animate (dt); };
+    display.onBandEdited = [this] (int b, EqDisplay::Edit what, float pixels)
+    {
+        if (panel == nullptr || panel->getBand() != b) return;
+        auto& scale = panel->getScale();
+        scaleFollowsDrag = what == EqDisplay::Edit::frequency;
+        if (scaleFollowsDrag) scale.frequencyMoved (pixels);
+        else scale.edited (what == EqDisplay::Edit::q ? st::FrequencyScale::Edit::q
+                         : what == EqDisplay::Edit::gain ? st::FrequencyScale::Edit::gain : st::FrequencyScale::Edit::dynamics);
+    };
     // the band island's frosted backdrop includes the window backdrop behind the display: a half-resolution copy,
     // made once (painting the backdrop at another scale would make the shell rebuild its cached one every frame)
     display.paintBackdrop = [this] (juce::Graphics& g)
@@ -54,7 +90,7 @@ StEqEditor::StEqEditor (StEqProcessor& p)
     // restore the selection
     juce::Array<int> sel;
     for (auto& s : juce::StringArray::fromTokens (proc.uiState.getProperty ("selection").toString(), ",", ""))
-        if (s.isNotEmpty() && proc.getBand (s.getIntValue()).used) sel.add (s.getIntValue());
+        if (const int b = s.getIntValue(); s.isNotEmpty() && juce::isPositiveAndBelow (b, kMaxBands) && proc.getBand (b).used) sel.addIfNotAlreadyThere (b);
     const int prim = (int) proc.uiState.getProperty ("primary", -1);
     panelFade.snap (0.0f);
     display.setSelection (sel, sel.contains (prim) ? prim : (sel.isEmpty() ? -1 : sel.getLast()));
@@ -71,6 +107,15 @@ StEqEditor::~StEqEditor()
     matchPopover.reset();
     panel.reset();
     outgoing.reset();
+}
+
+int StEqEditor::scaleView() { return juce::jlimit (0, 3, st::userSettings::getInt (scaleViewKey, 0)); }
+
+void StEqEditor::applyScaleSettings()
+{
+    if (panel == nullptr) return;
+    panel->getScale().setPreference ((st::FrequencyScale::Preference) scaleView());
+    panel->getScale().setSettleOnPeaks (st::userSettings::getBool (settleKey, true));
 }
 
 void StEqEditor::updatePanel()
@@ -95,6 +140,7 @@ void StEqEditor::updatePanel()
     panelCount = n;
 
     const bool hadPanel = panel != nullptr;
+    const bool listening = hadPanel && panel->isListening();   // keep listening while stepping through the bands
     const bool wasExpanded = (bool) proc.uiState.getProperty ("dynExpanded", false);
     if (hadPanel)
     {
@@ -107,6 +153,15 @@ void StEqEditor::updatePanel()
     panel->onRemove = [this] { juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<StEqEditor> (this)] { if (safe != nullptr) safe->display.removeSelected(); }); };
     panel->onPrevious = [this] { stepBand (-1); };
     panel->onNext = [this] { stepBand (1); };
+    panel->onNotesToggled = [this] { display.setPiano (! display.isPiano()); };
+    panel->getScale().getSpectrum = [this]() -> const st::SpectrumAnalyzer*
+    {
+        const auto& a = display.getAnalyzer();
+        return a.post ? &display.getSpectrum (1) : (a.pre ? &display.getSpectrum (0) : nullptr);
+    };
+    applyScaleSettings();
+    if (listening) panel->setListening (true);
+    panel->getScale().snapToTargets();
     panel->onSizeChanged = [this]
     {
         if (panel != nullptr) proc.uiState.setProperty ("dynExpanded", panel->isExpanded(), nullptr);
@@ -185,12 +240,21 @@ void StEqEditor::toggleOutput()
     outputPanel->toFront (true);
 }
 
+float StEqEditor::minPanelX() const
+{
+    // the display's own buttons (sketch, notes) stay free on the left
+    return display.getPlotArea().getX() + 38.0f + 0.5f * (float) (panel != nullptr ? panel->getTargetIslandWidth() : BandPanel::collapsedWidth);
+}
+
+float StEqEditor::maxPanelX() const
+{
+    return juce::jmax (minPanelX(), display.getPlotArea().getRight() - 4.0f - 0.5f * (float) (panel != nullptr ? panel->getTargetIslandWidth() : BandPanel::collapsedWidth));
+}
+
 float StEqEditor::targetPanelX() const
 {
-    const float w = panel != nullptr ? (float) panel->getPreferredWidth() : (float) (BandPanel::collapsedWidth + 2 * BandPanel::marginX);
-    const float centre = display.getBandX (display.getPrimary());
-    const float right = display.getPlotArea().getRight();
-    return juce::jlimit (-(float) BandPanel::marginX + 8.0f, right - w + (float) BandPanel::marginX, centre - (float) BandPanel::anchorX);
+    // the middle of the island (its scale's marker) sits over the band, as far as the display's edges allow
+    return juce::jlimit (minPanelX(), maxPanelX(), display.getBandX (display.getPrimary()));
 }
 
 void StEqEditor::animate (double dt)
@@ -201,11 +265,16 @@ void StEqEditor::animate (double dt)
 
     if (panel != nullptr)
     {
-        panelX.setTarget (targetPanelX());
-        panelX.tick (dt, 12.0f);
+        if (display.isDraggingBands() && scaleFollowsDrag) panel->getScale().frequencyMoved (0.0f);   // held still: keep the view
+        panel->advance (dt);
+
+        // the island follows its band, but never slides away under the pointer (while you work in it)
+        if (! panel->isMouseOverOrDragging (true)) panelX.setTarget (targetPanelX());
+        else panelX.setTarget (juce::jlimit (minPanelX(), maxPanelX(), panelX.current));
+        panelX.tick (dt, 7.0f);
         panelFade.setTarget (1.0f);
         panelFade.tick (dt, 14.0f);
-        panel->setBounds (juce::roundToInt (panelX.current), panelY + juce::roundToInt ((1.0f - panelFade.current) * 8.0f),
+        panel->setBounds (juce::roundToInt (panelX.current - (float) panel->getPreferredWidth() * 0.5f), panelY + juce::roundToInt ((1.0f - panelFade.current) * 8.0f),
                           panel->getPreferredWidth(), BandPanel::height);
         panel->setAlpha (panelFade.current);
         auto frost = panel->getOutline();
@@ -213,7 +282,7 @@ void StEqEditor::animate (double dt)
         display.setFrost (frost, panelFade.current);
 
         // free trigger range bar just above the island while the dynamics section is open
-        if (panel->isExpanded()) display.setTriggerBar (panel->getBand(), (float) panelY - 6.0f);
+        if (panel->isExpanded()) display.setTriggerBar (panel->getBand(), (float) (panelY + BandPanel::marginTop) - 12.0f);
         else display.setTriggerBar (-1, -1.0f);
     }
     else

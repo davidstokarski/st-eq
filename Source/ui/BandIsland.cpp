@@ -131,47 +131,41 @@ juce::PopupMenu makeShapeMenu (int current)
 //==============================================================================
 namespace
 {
-    /** The island's own neutral greys (the theme's text colours are warm; the island is cool graphite glass). */
+    /** The island's own neutral greys (the theme's text colours are warm; the island is cool smoked glass). */
     namespace ink
     {
-        const juce::Colour label  { 0xffd4d3d9 };   // knob captions
-        const juce::Colour text   { 0xff97959e };   // tab text, small references
+        const juce::Colour label  { 0xffe4e2ea };   // captions
+        const juce::Colour value  { 0xffa9a7b1 };   // values next to them, quiet text
         const juce::Colour faint  { 0xff6d6b74 };
-        const juce::Colour glassTop    { 0xff1c1b22 };
-        const juce::Colour glassBottom { 0xff15141a };
+        const juce::Colour icon   { 0xffb7b5bf };
     }
 
-    enum class Flush { none, left, right };
+    constexpr float ui (float designUnits) noexcept { return designUnits * BandPanel::kScale; }
 
-    /** Tab outline: rounded, but square on the side that sits flush with the island's edge. */
-    juce::Path tabPath (juce::Rectangle<float> r, float radius, Flush f)
+    /** A pane on the glass (shape, placement, trigger): slightly lifted, hairline edge. */
+    void paintTab (juce::Graphics& g, juce::Rectangle<float> r, bool hover)
     {
+        const float radius = juce::jmin (ui (8.0f), r.getHeight() * 0.32f);
+        g.setColour (juce::Colours::white.withAlpha (hover ? 0.085f : 0.055f));
+        g.fillRoundedRectangle (r, radius);
+        g.setColour (juce::Colours::white.withAlpha (hover ? 0.15f : 0.09f));
+        g.drawRoundedRectangle (r.reduced (0.5f), radius - 0.5f, 1.0f);
+    }
+
+    void paintMenuArrow (juce::Graphics& g, juce::Rectangle<float> tab, bool hover)
+    {
+        const juce::Point<float> c (tab.getRight() - ui (16.0f), tab.getCentreY());
         juce::Path p;
-        p.addRoundedRectangle (r.getX(), r.getY(), r.getWidth(), r.getHeight(), radius, radius,
-                               f != Flush::left, f != Flush::right, f != Flush::left, f != Flush::right);
-        return p;
+        p.addTriangle (c.x - ui (4.0f), c.y - ui (2.2f), c.x + ui (4.0f), c.y - ui (2.2f), c.x, c.y + ui (2.6f));
+        g.setColour (hover ? ink::label : ink::value);
+        g.fillPath (p);
     }
 
-    /** Tab on the glass (shape / placement flush with the island's edge, trigger free-standing): a slightly lifted
-        fill, a light top edge fading down, no edge on the flush side (the island's border is there). */
-    void paintTab (juce::Graphics& g, juce::Rectangle<float> r, bool hover, Flush flush = Flush::none)
+    juce::String signedDb (float db, bool fine)
     {
-        const float radius = juce::jmin (6.5f, r.getHeight() * 0.3f);
-        const auto p = tabPath (r, radius, flush);
-        g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha (hover ? 0.075f : 0.05f), 0.0f, r.getY(),
-                                                 juce::Colours::white.withAlpha (hover ? 0.05f : 0.028f), 0.0f, r.getBottom(), false));
-        g.fillPath (p);
-
-        g.saveState();
-        auto clip = r;
-        if (flush == Flush::left)  clip.removeFromLeft (1.5f);
-        if (flush == Flush::right) clip.removeFromRight (1.5f);
-        g.reduceClipRegion (clip.toNearestInt());
-        const auto edge = tabPath (r.reduced (0.5f), radius - 0.5f, flush);
-        g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha (hover ? 0.14f : 0.1f), 0.0f, r.getY(),
-                                                 juce::Colours::white.withAlpha (0.035f), 0.0f, r.getBottom(), false));
-        g.strokePath (edge, juce::PathStrokeType (1.0f));
-        g.restoreState();
+        const float a = std::abs (db);
+        const auto digits = juce::String (a, fine ? 2 : 1);
+        return (digits.containsAnyOf ("123456789") ? (db < 0.0f ? juce::String::fromUTF8 ("\xe2\x88\x92") : juce::String ("+")) : juce::String()) + digits;
     }
 
     //==========================================================================
@@ -264,15 +258,15 @@ namespace
         }
     };
 
-    /** Slope under the shape tab: just the value in grey (brighter on hover); click for the menu, wheel steps. */
+    /** Slope above the shape tab: just the value in grey (brighter on hover); click for the menu, wheel steps. */
     struct SlopeBox : st::Dropdown
     {
         using st::Dropdown::Dropdown;
         void paint (juce::Graphics& g) override
         {
-            g.setFont (st::fonts::semibold (12.5f * BandPanel::kScale));
-            g.setColour (isMouseOver (true) ? ink::label : ink::text);
-            g.drawFittedText (param.getCurrentValueAsText(), getLocalBounds(), juce::Justification::centred, 1, 0.8f);
+            g.setFont (st::fonts::semibold (ui (13.5f)));
+            g.setColour (isMouseOver (true) ? ink::label : ink::value);
+            g.drawFittedText (param.getCurrentValueAsText(), getLocalBounds(), juce::Justification::centredLeft, 1, 0.8f);
         }
     };
 
@@ -291,15 +285,15 @@ namespace
             const bool free = proc.getBand (band).trigger == Trigger::free;
             auto r = getLocalBounds().toFloat().reduced (0.5f);
             paintTab (g, r, isMouseOver());
-            auto icon = r.removeFromLeft (24.0f).reduced (6.0f, 0.0f);
+            auto icon = r.removeFromLeft (25.0f).reduced (6.5f, 0.0f);
             const float y = icon.getCentreY();
             juce::Path p;
             p.startNewSubPath (icon.getX(), y); p.lineTo (icon.getRight(), y);
             p.startNewSubPath (icon.getX() + 3.0f, y - 3.0f); p.lineTo (icon.getX(), y); p.lineTo (icon.getX() + 3.0f, y + 3.0f);
             p.startNewSubPath (icon.getRight() - 3.0f, y - 3.0f); p.lineTo (icon.getRight(), y); p.lineTo (icon.getRight() - 3.0f, y + 3.0f);
-            g.setColour (ink::text);
+            g.setColour (ink::value);
             g.strokePath (p, juce::PathStrokeType (1.2f));
-            g.setFont (st::fonts::medium (11.0f));
+            g.setFont (st::fonts::semibold (ui (13.5f)));
             g.setColour (ink::label);
             g.drawText (free ? "Free" : "Band", r, juce::Justification::centredLeft, false);
         }
@@ -310,6 +304,27 @@ namespace
             proc.undoManager.beginNewTransaction ("Trigger");
             proc.setBandValue (band, "dyn_trig", proc.getBand (band).trigger == Trigger::free ? 0.0f : 1.0f);
             repaint();
+        }
+    };
+
+    /** "Gain-Q" above the shape tab of a bell: lit in the band's colour when on. */
+    struct TextToggle : juce::Button
+    {
+        juce::Colour on;
+        TextToggle (const juce::String& text, const juce::String& tip, juce::Colour c) : juce::Button (text), on (c)
+        {
+            setTooltip (tip);
+            setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        }
+        void paintButton (juce::Graphics& g, bool over, bool) override
+        {
+            const bool lit = getToggleState();
+            const auto dot = juce::Rectangle<float> (ui (5.0f), ui (5.0f)).withCentre ({ ui (3.5f), (float) getHeight() * 0.5f });
+            g.setColour (lit ? on : ink::faint);
+            if (lit) g.fillEllipse (dot); else g.drawEllipse (dot, 1.0f);
+            g.setFont (st::fonts::semibold (ui (13.5f)));
+            g.setColour (over ? ink::label : (lit ? on.interpolatedWith (juce::Colours::white, 0.45f) : ink::value));
+            g.drawText (getName(), getLocalBounds().toFloat().withTrimmedLeft (ui (12.0f)), juce::Justification::centredLeft, false);
         }
     };
 }
@@ -334,25 +349,20 @@ void IslandButton::timerCallback()
 
 void IslandButton::paintButton (juce::Graphics& g, bool, bool)
 {
-    auto r = getLocalBounds().toFloat();
-    const auto area = r.reduced (juce::jmax (2.5f, r.getHeight() * 0.17f));
+    const auto r = getLocalBounds().toFloat();
+    const auto area = r.reduced (juce::jmax (2.5f, r.getHeight() * 0.15f));
     const float h = hover.current, on = lit.current;
 
-    // neutral grey at rest (the delete cross brighter), eases to white on hover; "on" lights in its colour with a soft glow
-    const auto rest = emphasis ? juce::Colour (0xffe6e5ea) : juce::Colour (0xffb3b2b9);
-    auto col = rest.withAlpha (isEnabled() ? (emphasis ? 0.95f : 0.85f) : 0.3f).interpolatedWith (juce::Colours::white, h);
+    // quiet grey at rest, eases to white on hover; "on" lights in its colour
+    auto col = ink::icon.withAlpha (isEnabled() ? 0.95f : 0.3f).interpolatedWith (juce::Colours::white, h);
     if (on > 0.001f && ! onColour.isTransparent())
-    {
-        col = col.interpolatedWith (onColour.brighter (0.15f * h), on);
-        g.setColour (onColour.withAlpha (0.07f * on));
-        g.fillEllipse (area.expanded (1.0f));
-    }
-    st::icons::draw (g, icon, area, col, emphasis ? 2.0f : 1.4f);
+        col = col.interpolatedWith (onColour.interpolatedWith (juce::Colours::white, 0.12f + 0.25f * h), on);
+    st::icons::draw (g, icon, area, col, 1.5f);
 }
 
 //==============================================================================
-ShapeButton::ShapeButton (juce::RangedAudioParameter& p, juce::UndoManager& um, juce::Colour)
-    : undo (um), attachment (p, [this] (float v) { index = juce::roundToInt (v); repaint(); }, &um)
+ShapeButton::ShapeButton (juce::RangedAudioParameter& p, juce::UndoManager& um, juce::Colour c)
+    : undo (um), attachment (p, [this] (float v) { index = juce::roundToInt (v); repaint(); }, &um), colour (c)
 {
     attachment.sendInitialUpdate();
     setTooltip ("Filter shape (wheel to step)");
@@ -367,16 +377,16 @@ void ShapeButton::setIndex (int i)
 
 void ShapeButton::paint (juce::Graphics& g)
 {
-    // flush with the island's left edge: glyph at 8.5..22 units, the name from 28.5 units
-    constexpr float s = BandPanel::kScale;
-    auto r = getLocalBounds().toFloat();
+    const auto r = getLocalBounds().toFloat();
     const bool hover = isMouseOver();
-    paintTab (g, r, hover, Flush::left);
-    const auto glyph = juce::Rectangle<float> (8.5f * s, r.getCentreY() - 3.6f * s, 13.5f * s, 7.2f * s);
-    g.setColour (hover ? ink::label : ink::text);
-    g.strokePath (shapeGlyph ((Shape) index, glyph), juce::PathStrokeType (1.35f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-    g.setFont (st::fonts::medium (13.5f * s));
-    g.drawFittedText (shapeNames[index], r.withTrimmedLeft (28.5f * s).withTrimmedRight (4.0f).toNearestInt(), juce::Justification::centredLeft, 1, 0.7f);
+    paintTab (g, r, hover);
+    g.setColour (colour);
+    g.strokePath (shapeGlyph ((Shape) index, juce::Rectangle<float> (ui (17.0f), ui (9.5f)).withCentre ({ ui (20.0f), r.getCentreY() })),
+                  juce::PathStrokeType (1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.setFont (st::fonts::semibold (ui (15.0f)));
+    g.setColour (hover ? juce::Colours::white : ink::label);
+    g.drawFittedText (shapeNames[index], r.withTrimmedLeft (ui (36.0f)).withTrimmedRight (ui (24.0f)).toNearestInt(), juce::Justification::centredLeft, 1, 0.75f);
+    paintMenuArrow (g, r, hover);
 }
 
 void ShapeButton::mouseDown (const juce::MouseEvent& e)
@@ -403,34 +413,30 @@ PlacementButton::PlacementButton (juce::RangedAudioParameter& p, juce::UndoManag
 
 void PlacementButton::paint (juce::Graphics& g)
 {
-    // flush with the island's right edge: icon at 12..28 units, the band's colour dot at 38.5, the name from 46
-    constexpr float s = BandPanel::kScale;
-    auto r = getLocalBounds().toFloat();
+    const auto r = getLocalBounds().toFloat();
     const bool hover = isMouseOver();
-    paintTab (g, r, hover, Flush::right);
-    const auto inkCol = hover ? ink::label : ink::text;
-    const float cy = r.getCentreY();
-    g.setColour (inkCol);
+    paintTab (g, r, hover);
+    const juce::Point<float> c (ui (20.0f), r.getCentreY());
+    g.setColour (colour);
     if (index == 0)
     {
         // stereo: two overlapping rings
-        const float rad = 4.6f * s;
-        for (float cx : { 16.6f, 23.4f })
-            g.drawEllipse (juce::Rectangle<float> (rad * 2.0f, rad * 2.0f).withCentre ({ cx * s, cy }), 1.2f);
+        const float rad = ui (4.6f);
+        for (float dx : { -2.8f, 2.8f })
+            g.drawEllipse (juce::Rectangle<float> (rad * 2.0f, rad * 2.0f).withCentre (c.translated (ui (dx), 0.0f)), 1.3f);
     }
     else
     {
         static const char* letters[] = { "", "L", "R", "M", "S" };
-        const auto c = juce::Rectangle<float> (11.5f * s, 11.5f * s).withCentre ({ 20.0f * s, cy });
-        g.drawEllipse (c, 1.15f);
-        g.setFont (st::fonts::bold (7.5f));
-        g.drawText (letters[index], c, juce::Justification::centred, false);
+        const auto ring = juce::Rectangle<float> (ui (16.0f), ui (16.0f)).withCentre (c);
+        g.drawEllipse (ring, 1.2f);
+        g.setFont (st::fonts::bold (ui (10.5f)));
+        g.drawText (letters[index], ring, juce::Justification::centred, false);
     }
-    g.setColour (colour);
-    g.fillEllipse (juce::Rectangle<float> (4.4f * s, 4.4f * s).withCentre ({ 38.5f * s, cy }));
-    g.setColour (inkCol);
-    g.setFont (st::fonts::medium (13.5f * s));
-    g.drawFittedText (placementNames[index], r.withTrimmedLeft (45.5f * s).withTrimmedRight (3.0f).toNearestInt(), juce::Justification::centredLeft, 1, 0.7f);
+    g.setFont (st::fonts::semibold (ui (15.0f)));
+    g.setColour (hover ? juce::Colours::white : ink::label);
+    g.drawFittedText (placementNames[index], r.withTrimmedLeft (ui (36.0f)).withTrimmedRight (ui (24.0f)).toNearestInt(), juce::Justification::centredLeft, 1, 0.75f);
+    paintMenuArrow (g, r, hover);
 }
 
 void PlacementButton::mouseDown (const juce::MouseEvent& e)
@@ -455,30 +461,32 @@ BandPanel::BandPanel (StEqProcessor& p, int b, int selected, bool expand) : proc
     const auto col = bandColour (band);
     const auto& t = st::Theme::get();
 
+    scale = std::make_unique<st::FrequencyScale> (P ("freq"), P ("q"), um);
+    scale->setColour (col);
+    addAndMakeVisible (*scale);
+
     shape = std::make_unique<ShapeButton> (P ("shape"), proc.undoManager, col);
     placement = std::make_unique<PlacementButton> (P ("place"), proc.undoManager, col);
     slope = std::make_unique<SlopeBox> (P ("slope"), um);
     slope->setTooltip ("Filter slope (mouse wheel over a cut filter's dot steps it)");
+    gainQButton = std::make_unique<TextToggle> ("Gain-Q", "Gain-Q interaction: analog-style bells that narrow as the gain increases", col);
 
     auto knob = [&] (std::unique_ptr<st::Knob>& k, const char* id, const char* tip)
     {
         k = std::make_unique<st::Knob> (P (id), um, "");
         k->setSize (st::Knob::Size::mini);
-        k->setLook (st::Knob::Look::flat);
+        k->setLook (st::Knob::Look::glass);
         k->setColour (col);
         k->setTooltip (tip);
         addAndMakeVisible (*k);
     };
-    knob (freq, "freq", "Frequency (double-click a dot to type a value or a note)");
     knob (gain, "gain", "Gain. Drag the outer ring for dynamic EQ (range).");
-    knob (q, "q", "Bandwidth / resonance (mouse wheel over the dot)");
     knob (attack, "dyn_attack", "Attack");
     knob (release, "dyn_release", "Release");
     knob (density, "spec_density", "Spectral density: low = neighbouring frequencies react together, high = each frequency on its own");
     knob (depth, "depth", "Depth (3D mode): moves the band back. Boosts get wider with small room reflections; cuts leave the centre and move to the sides");
     gain->setRecessed (true);
     gain->setBipolar (true);
-    q->setBipolar (true);   // Q = 1 at twelve o'clock, arc grows either way
     gain->setRimParameter (&P ("dyn_range"), "Range", false);
     gain->setRimStyle (st::Knob::RimStyle::range);
     gain->setRimActivitySource ([this] { return proc.bandMeter (band).dynDb.load (std::memory_order_relaxed); });
@@ -487,299 +495,277 @@ BandPanel::BandPanel (StEqProcessor& p, int b, int selected, bool expand) : proc
     autoBox = std::make_unique<AutoBox> (proc, band);
     triggerButton = std::make_unique<TriggerButton> (proc, band);
 
-    for (juce::Component* c : { (juce::Component*) shape.get(), (juce::Component*) placement.get(), (juce::Component*) slope.get(),
+    for (juce::Component* c : { (juce::Component*) shape.get(), (juce::Component*) placement.get(), (juce::Component*) slope.get(), (juce::Component*) gainQButton.get(),
                                 threshold.get(), autoBox.get(), triggerButton.get() })
         addAndMakeVisible (c);
-
-    for (auto* ib : { &bypassButton, &closeButton, &prevButton, &nextButton, &gainQButton, &splitButton, &clearDynButton,
-                      &dynBypassButton, &spectralButton, &tiltButton, &expandButton, &collapseButton, &sidechainButton, &auditionButton })
+    for (auto* ib : { &powerButton, &dynamicsButton, &listenButton, &notesButton, &prevButton, &nextButton, &splitButton, &closeButton,
+                      &dynBypassButton, &spectralButton, &tiltButton, &sidechainButton, &auditionButton, &clearDynButton })
     {
-        ib->setMinimal (true);
+        ib->setOnColour (col);
         addAndMakeVisible (*ib);
     }
 
-    closeButton.setEmphasis (true);
-    bypassButton.setOnColour (t.accent2);
-    bypassButton.onClick = [this] { proc.undoManager.beginNewTransaction ("Bypass band"); proc.setBandValue (band, "bypass", proc.getBand (band).bypass ? 0.0f : 1.0f); };
-    closeButton.onClick = [this] { if (onRemove) onRemove(); };
+    auto toggle = [this] (const char* name, const char* id, float value) { proc.undoManager.beginNewTransaction (name); proc.setBandValue (band, id, value); };
+    powerButton.onClick = [this, toggle] { toggle ("Bypass band", "bypass", proc.getBand (band).bypass ? 0.0f : 1.0f); };
+    dynamicsButton.onClick = [this] { setExpanded (! expanded); };
+    listenButton.onClick = [this] { setListening (! isListening()); };
+    notesButton.onClick = [this] { if (onNotesToggled) onNotesToggled(); };
     prevButton.onClick = [this] { if (onPrevious) onPrevious(); };
     nextButton.onClick = [this] { if (onNext) onNext(); };
-    gainQButton.setOnColour (col);
-    gainQButton.onClick = [this] { proc.undoManager.beginNewTransaction ("Gain-Q"); proc.setBandValue (band, "gq", proc.getBand (band).gainQ ? 0.0f : 1.0f); };
     splitButton.onClick = [this] { if (onSplit) onSplit(); };
-    clearDynButton.onClick = [this] { proc.undoManager.beginNewTransaction ("Clear dynamics"); proc.setBandValue (band, "dyn_range", 0.0f); setExpanded (false); };
-    dynBypassButton.setOnColour (t.accent2);
-    dynBypassButton.onClick = [this] { proc.undoManager.beginNewTransaction ("Dynamics bypass"); proc.setBandValue (band, "dyn_bypass", proc.getBand (band).dynBypass ? 0.0f : 1.0f); };
-    spectralButton.setOnColour (col.brighter (0.2f));
-    spectralButton.onClick = [this] { proc.undoManager.beginNewTransaction ("Spectral dynamics"); proc.setBandValue (band, "spectral", proc.getBand (band).spectral ? 0.0f : 1.0f); };
-    tiltButton.setOnColour (col.brighter (0.2f));
-    tiltButton.onClick = [this] { proc.undoManager.beginNewTransaction ("Spectral tilt"); proc.setBandValue (band, "spec_tilt", proc.getBand (band).specTilt ? 0.0f : 1.0f); };
-    expandButton.onClick = [this] { setExpanded (true); };
-    collapseButton.onClick = [this] { setExpanded (false); };
-    sidechainButton.setOnColour (t.seriesColour (1));
-    sidechainButton.onClick = [this] { proc.undoManager.beginNewTransaction ("Side chain"); proc.setBandValue (band, "dyn_sc", proc.getBand (band).sidechain ? 0.0f : 1.0f); };
+    closeButton.onClick = [this] { if (onRemove) onRemove(); };
+    gainQButton->onClick = [this, toggle] { toggle ("Gain-Q", "gq", proc.getBand (band).gainQ ? 0.0f : 1.0f); };
+    dynBypassButton.onClick = [this, toggle] { toggle ("Dynamics bypass", "dyn_bypass", proc.getBand (band).dynBypass ? 0.0f : 1.0f); };
+    spectralButton.onClick = [this, toggle] { toggle ("Spectral dynamics", "spectral", proc.getBand (band).spectral ? 0.0f : 1.0f); };
+    tiltButton.onClick = [this, toggle] { toggle ("Spectral tilt", "spec_tilt", proc.getBand (band).specTilt ? 0.0f : 1.0f); };
+    sidechainButton.onClick = [this, toggle] { toggle ("Side chain", "dyn_sc", proc.getBand (band).sidechain ? 0.0f : 1.0f); };
+    clearDynButton.onClick = [this, toggle] { toggle ("Clear dynamics", "dyn_range", 0.0f); setExpanded (false); };
     auditionButton.setOnColour (t.warning);
     auditionButton.onStateChange = [this]
     {
-        if (auditionButton.isDown()) { proc.soloTrigger = true; proc.soloBand = band; }
+        if (auditionButton.isDown()) { latchedSolo = false; proc.soloTrigger = true; proc.soloBand = band; }
         else if (proc.soloTrigger.load() && proc.soloBand.load() == band) { proc.soloBand = -1; proc.soloTrigger = false; }
     };
 
     expanded = expand && isDynamic();
-    dynAmt.snap (isDynamic() ? 1.0f : 0.0f);
     expAmt.snap (expanded ? 1.0f : 0.0f);
     specAmt.snap (proc.getBand (band).spectral ? 1.0f : 0.0f);
     last3d = proc.refs.is3D();
     depthAmt.snap (last3d ? 1.0f : 0.0f);
     setSize (getPreferredWidth(), height);
-    updateState();
-    startTimerHz (60);
+    readState (true);
+    scale->setNotes ((bool) proc.uiState.getProperty ("piano", false));
+    scale->snapToTargets();
 }
 
 BandPanel::~BandPanel()
 {
-    stopTimer();
+    if (latchedSolo) setListening (false);
     if (proc.soloTrigger.load() && proc.soloBand.load() == band) { proc.soloBand = -1; proc.soloTrigger = false; }
 }
 
-bool BandPanel::isDynamic() const
+bool BandPanel::hasDynamics() const { return st::dsp::eq::hasGain (proc.getBand (band).shape); }
+bool BandPanel::isDynamic() const { return hasDynamics() && std::abs (proc.getBand (band).dynRange) > 0.05f; }
+bool BandPanel::isListening() const { return proc.soloBand.load() == band && ! proc.soloTrigger.load(); }
+
+void BandPanel::setListening (bool on)
 {
-    const auto p = proc.getBand (band);
-    return st::dsp::eq::hasGain (p.shape) && std::abs (p.dynRange) > 0.05f;
+    if (on) { proc.soloTrigger = false; proc.soloBand = band; }
+    else if (isListening()) proc.soloBand = -1;
+    latchedSolo = on;
 }
 
 void BandPanel::setExpanded (bool e)
 {
-    e = e && isDynamic();
+    e = e && hasDynamics();
     if (e == expanded) return;
     expanded = e;
     expAmt.setTarget (e ? 1.0f : 0.0f);
     animating = true;
-    updateState();
+    dynamicsButton.setTooltip (e ? "Hide dynamics settings" : "Dynamics settings");
     if (onSizeChanged) onSizeChanged();
 }
 
-void BandPanel::animateStep (double dt)
+juce::Rectangle<int> BandPanel::box (float cx, float cy, float w, float h) const noexcept
 {
-    const bool a = dynAmt.tick (dt, 14.0f);
-    const bool b = expAmt.tick (dt, 14.0f);
-    const bool c = specAmt.tick (dt, 14.0f);
-    const bool d = depthAmt.tick (dt, 14.0f);
-    const bool moving = a || b || c || d;
-    backgroundCache = {};
-    if (getWidth() != getPreferredWidth()) setSize (getPreferredWidth(), height);
-    else resized();
-    repaint();
-    if (! moving) animating = false;
+    return juce::Rectangle<float> (w * kScale, h * kScale).withCentre (toLocal (cx, cy)).toNearestInt();
 }
 
-juce::Rectangle<int> BandPanel::box (float x, float y, float w, float h) const noexcept
+// Closed: gain and depth sit together in the middle (gain alone without 3D mode). Open: they move out to the sides
+// and the dynamics section fills the room between them.
+float BandPanel::gainX() const noexcept
 {
-    return juce::Rectangle<float> (w * kScale, h * kScale).withPosition (toLocal (x, y)).toNearestInt();
+    const float d = depthAmt.current;
+    return juce::jmap (expAmt.current, -58.0f * d, -160.0f - 48.0f * d);
 }
+float BandPanel::depthX() const noexcept { return juce::jmap (expAmt.current, 66.0f, 205.0f); }
+float BandPanel::sectionX() const noexcept { return juce::jmap (depthAmt.current, 55.0f, 9.0f); }
 
-void BandPanel::timerCallback()
+void BandPanel::advance (double dt)
 {
-    if (animating) animateStep (1.0 / 60.0);
-    const auto p = proc.getBand (band);
-    const bool dyn = isDynamic();
-    if (proc.refs.is3D() != last3d)
+    readState (false);
+
+    if (animating)
     {
-        last3d = ! last3d;
-        depthAmt.setTarget (last3d ? 1.0f : 0.0f);
-        animating = true;
-        if (onSizeChanged) onSizeChanged();
-    }
-    if (p.shape != lastShape || dyn != lastDynamic || p.bypass != lastBypass || p.dynBypass != lastDynBypass || p.gainQ != lastGq
-        || p.sidechain != lastSc || p.spectral != lastSpectral || p.specTilt != lastTilt)
-    {
-        if (! dyn && expanded) setExpanded (false);
-        updateState();
+        const bool a = expAmt.tick (dt, 14.0f), b = specAmt.tick (dt, 14.0f), c = depthAmt.tick (dt, 14.0f);
+        backgroundCache = {};
+        if (getWidth() != getPreferredWidth()) setSize (getPreferredWidth(), height);
+        else resized();
+        repaint();
+        animating = a || b || c;
     }
 
-    // knob captions swap to values while hovered / dragged (they're drawn by the island)
     int mask = 0, bit = 1;
-    for (auto* k : { freq.get(), gain.get(), q.get(), attack.get(), release.get(), density.get(), depth.get() })
+    for (auto* k : { gain.get(), attack.get(), release.get(), density.get(), depth.get() })
     {
         if (k->isMouseOverOrDragging()) mask |= bit;
         bit <<= 1;
     }
-    if (mask != 0 || mask != lastHoverMask) repaint();
-    lastHoverMask = mask;
+    if (mask != lastHoverMask) { lastHoverMask = mask; repaint(); }
 
-    if (expanded)
+    if (expAmt.current > 0.02f)
     {
         auto& m = proc.bandMeter (band);
         static_cast<ThresholdMeter*> (threshold.get())->update (m.levelDb.load(), m.thresholdDb.load());
-        autoBox->repaint();
     }
+
+    const bool notes = (bool) proc.uiState.getProperty ("piano", false);
+    scale->setNotes (notes);
+    notesButton.setToggleState (notes, juce::dontSendNotification);
+    scale->setListening (isListening());
+    listenButton.setToggleState (isListening(), juce::dontSendNotification);
+    scale->advance (dt);
 }
 
-void BandPanel::updateState()
+void BandPanel::readState (bool force)
 {
     const auto p = proc.getBand (band);
-    lastShape = p.shape;
-    lastDynamic = isDynamic();
-    lastBypass = p.bypass;
-    lastDynBypass = p.dynBypass;
-    lastGq = p.gainQ;
-    lastSc = p.sidechain;
-    lastSpectral = p.spectral;
-    lastTilt = p.specTilt;
+    const bool is3d = proc.refs.is3D();
+    if (! force && p == lastParams && is3d == last3d) return;
 
-    const bool hasGain = st::dsp::eq::hasGain (p.shape);
+    // what the user changes inside the island steers the scale (automation and the display don't)
+    if (! force && isMouseOverOrDragging (true))
+    {
+        const auto& o = lastParams;
+        auto same = [] (float a, float b) { return juce::exactlyEqual (a, b); };
+        if (! same (p.dynRange, o.dynRange) || ! same (p.dynThresh, o.dynThresh) || ! same (p.attackMs, o.attackMs) || ! same (p.releaseMs, o.releaseMs)
+            || ! same (p.specDensity, o.specDensity) || p.dynAuto != o.dynAuto)
+            scale->edited (st::FrequencyScale::Edit::dynamics);
+        else if (! same (p.gain, o.gain)) scale->edited (st::FrequencyScale::Edit::gain);
+    }
+    lastParams = p;
+
+    if (is3d != last3d)
+    {
+        last3d = is3d;
+        depthAmt.setTarget (is3d ? 1.0f : 0.0f);
+        animating = true;
+        if (onSizeChanged) onSizeChanged();
+    }
+    if (! juce::exactlyEqual (specAmt.target, p.spectral ? 1.0f : 0.0f)) { specAmt.setTarget (p.spectral ? 1.0f : 0.0f); animating = true; }
+
+    const bool canGain = st::dsp::eq::hasGain (p.shape);
+    if (! canGain && expanded) setExpanded (false);
+    gain->setEnabled (canGain);
+    gain->setAlpha (canGain ? 1.0f : 0.4f);
+    scale->setQEnabled (st::dsp::eq::hasQ (p.shape));
     slope->setVisible (st::dsp::eq::hasSlope (p.shape));
-    gain->setEnabled (hasGain);
-    gain->setAlpha (hasGain ? 1.0f : 0.35f);
-    q->setEnabled (st::dsp::eq::hasQ (p.shape));
-    q->setAlpha (st::dsp::eq::hasQ (p.shape) ? 1.0f : 0.35f);
-    gainQButton.setVisible (p.shape == Shape::bell);
-    gainQButton.setToggleState (p.gainQ, juce::dontSendNotification);
-    bypassButton.setToggleState (p.bypass, juce::dontSendNotification);
-
-    if (! juce::exactlyEqual (dynAmt.target, lastDynamic ? 1.0f : 0.0f)) { dynAmt.setTarget (lastDynamic ? 1.0f : 0.0f); animating = true; }
-    dynBypassButton.setToggleState (p.dynBypass, juce::dontSendNotification);
+    gainQButton->setVisible (p.shape == Shape::bell);
+    gainQButton->setToggleState (p.gainQ, juce::dontSendNotification);
+    powerButton.setToggleState (! p.bypass, juce::dontSendNotification);
+    dynamicsButton.setEnabled (canGain);
+    dynamicsButton.setToggleState (p.isDynamic(), juce::dontSendNotification);
+    dynBypassButton.setToggleState (! p.dynBypass, juce::dontSendNotification);
     spectralButton.setToggleState (p.spectral, juce::dontSendNotification);
     tiltButton.setToggleState (p.specTilt, juce::dontSendNotification);
-    if (! juce::exactlyEqual (specAmt.target, p.spectral ? 1.0f : 0.0f)) { specAmt.setTarget (p.spectral ? 1.0f : 0.0f); animating = true; }
     sidechainButton.setToggleState (p.sidechain, juce::dontSendNotification);
     splitButton.setEnabled (p.place == Placement::stereo);
-
-    backgroundCache = {};
-    resized();
+    clearDynButton.setEnabled (isDynamic());
+    if (expanded) autoBox->repaint();
     repaint();
+}
+
+void BandPanel::addArch (juce::Path& p, float a) const
+{
+    // one cubic: exact to a tiny fraction of a pixel for an arc this flat (juce::Path::addCentredArc uses straight steps)
+    const float R = archRadius(), k = 4.0f / 3.0f * std::tan (a * 0.5f) * R, s = R * std::sin (a), y = R - R * std::cos (a);
+    p.startNewSubPath (toLocal (-s, y));
+    p.cubicTo (toLocal (-s + k * std::cos (a), y - k * std::sin (a)), toLocal (s - k * std::cos (a), y - k * std::sin (a)), toLocal (s, y));
 }
 
 void BandPanel::buildOutline()
 {
-    // Reference units (see header), measured from the original: a rounded body whose top edge rises smoothly from
-    // near the left corner to a plateau over the gain knob and falls again towards the right corner. One curve,
-    // tangent-continuous everywhere (horizontal where it meets the corners and the plateau). Dynamic bands keep it
-    // (their tab is drawn inside); expanded, the plateau runs on over the dynamics section.
-    const float W = (float) collapsedWidth + shift();
-    const float H = bodyHeight, r = cornerRadius, peak = -26.5f;
-    const float p0 = 205.0f, p1 = 255.0f + dynShift();   // plateau
-    auto Q = [this] (float x, float y) { return toLocal (x, y); };
-
+    // the arch is a true arc (the scale follows it); rounded corners lead into it without a kink
+    const float h = half(), R = archRadius(), r = cornerRadius, H = bodyHeight;
+    const float xa = h - r * 0.85f;                                   // where the arc hands over to the corner
+    const float ya = R - std::sqrt (R * R - xa * xa), slopeA = xa / (R - ya);
+    const float a = std::asin (xa / R);
     juce::Path p;
-    p.startNewSubPath (Q (0.0f, r));
-    p.quadraticTo (Q (0.0f, 0.0f), Q (r, 0.0f));
-    // the fall mirrors the rise exactly (same span and handles), then runs level into the right corner
-    const float rise = p0 - r;
-    p.cubicTo (Q (88.0f, 0.0f), Q (138.0f, peak), Q (p0, peak));
-    p.lineTo (Q (p1, peak));
-    p.cubicTo (Q (p1 + (p0 - 138.0f), peak), Q (p1 + rise - (88.0f - r), 0.0f), Q (p1 + rise, 0.0f));
-    p.lineTo (Q (W - r, 0.0f));
-    p.quadraticTo (Q (W, 0.0f), Q (W, r));
-    p.lineTo (Q (W, H - r));
-    p.quadraticTo (Q (W, H), Q (W - r, H));
-    p.quadraticTo (Q (gainCentreX + shift() * 0.5f, H + 2.0f * bulge), Q (r, H));
-    p.quadraticTo (Q (0.0f, H), Q (0.0f, H - r));
+    addArch (p, a);
+    const float yc = ya + slopeA * (h - xa);                          // tangent meets the side here
+    p.quadraticTo (toLocal (h, yc), toLocal (h, yc + r * 0.9f));
+    p.lineTo (toLocal (h, H - r));
+    p.quadraticTo (toLocal (h, H), toLocal (h - r, H));
+    p.lineTo (toLocal (-h + r, H));
+    p.quadraticTo (toLocal (-h, H), toLocal (-h, H - r));
+    p.lineTo (toLocal (-h, yc + r * 0.9f));
+    p.quadraticTo (toLocal (-h, yc), toLocal (-xa, ya));
     p.closeSubPath();
     outline = p;
-
-    // the dynamics tab: a lifted area on the plateau, from a soft left flank to a smooth bowed edge on its right
-    // (from the top edge down into the gain well, never poking out of the outline)
-    const float cx = chevronX();
-    juce::Path tab;
-    tab.startNewSubPath (Q (100.0f, -40.0f));
-    tab.lineTo (Q (cx - 14.0f, -40.0f));
-    tab.lineTo (Q (cx - 14.0f, peak));   // same curve as tabEdge()
-    tab.cubicTo (Q (cx, peak), Q (cx + 6.0f, -12.0f), Q (cx - 13.0f, 9.0f));
-    tab.lineTo (Q (cx - 20.0f, 17.0f));
-    tab.lineTo (Q (100.0f, 17.0f));
-    tab.closeSubPath();
-    dynTab = tab;
-}
-
-juce::Path BandPanel::tabEdge() const
-{
-    // leaves the top edge tangentially just right of the plateau, bows out and curves down into the gain well
-    const float cx = chevronX(), peak = -26.5f;
-    juce::Path p;
-    p.startNewSubPath (toLocal (cx - 14.0f, peak));
-    p.cubicTo (toLocal (cx, peak), toLocal (cx + 6.0f, -12.0f), toLocal (cx - 13.0f, 9.0f));
-    return p;
 }
 
 void BandPanel::resized()
 {
     buildOutline();
-    const float sh = shift();
-    auto centred = [this] (juce::Component& c, float cx, float cy, float w, float h) { c.setBounds (box (cx - w * 0.5f, cy - h * 0.5f, w, h)); };
+    const float h = half(), x0 = -h, x1 = h;
 
-    // left column: power in the corner tile, the shape tab flush with the edge
-    centred (bypassButton, tileSize * 0.5f, tileSize * 0.5f, 21.0f, 21.0f);
-    shape->setBounds (box (0.0f, 37.0f, 91.0f, 25.0f));
-    slope->setBounds (box (4.0f, 68.0f, 82.0f, 18.0f));
+    // the scale covers the top of the island (its hit area follows the arch)
+    const int bodyW = juce::roundToInt (2.0f * h * kScale), top = marginTop - 4;
+    scale->setBounds ((getWidth() - bodyW) / 2, top, bodyW, juce::roundToInt ((shoulder + 70.0f) * kScale) + 4);
+    scale->setArch (h, archRadius(), (float) getWidth() * 0.5f - (float) scale->getX(), 4.0f / kScale, kScale);
 
-    // knobs: dial bounds only, captions are drawn by the island
-    auto knobBox = [this] (st::Knob& k, float cx, float cy, float discR, bool recessed)
+    shape->setBounds (box (x0 + 78.0f, 118.0f, 124.0f, 32.0f));
+    slope->setBounds (box (x0 + 80.0f, 88.0f, 120.0f, 17.0f));
+    gainQButton->setBounds (box (x0 + 56.0f, 88.0f, 74.0f, 17.0f));
+    placement->setBounds (box (x1 - 78.0f, 118.0f, 124.0f, 32.0f));
+
+    auto knobBox = [this] (st::Knob& k, float cx, float cy, float face, bool recessed)
     {
-        // Knob::geometry: outerR = R - max (2, 0.07R) - 1.5; disc = outerR * (recessed ? 0.74 : 0.96)
-        const float outer = discR * kScale / (recessed ? 0.74f : 0.96f);
-        const float R = (outer + 1.5f) / 0.93f;
-        const auto c = toLocal (cx, cy);
-        k.setBounds (juce::Rectangle<float> (2.0f * R, 2.0f * R).withCentre (c).toNearestInt());
+        // Knob::geometry: outerR = R - max (2, 0.07R) - 1.5; face = outerR * (recessed ? 0.74 : 0.96)
+        const float outer = face * kScale / (recessed ? 0.74f : 0.96f);
+        const float R = juce::jmax ((outer + 1.5f) / 0.93f, outer + 3.5f);
+        k.setBounds (juce::Rectangle<float> (2.0f * R, 2.0f * R).withCentre (toLocal (cx, cy)).toNearestInt());
     };
-    knobBox (*freq, 140.0f, 45.4f, 28.3f, false);
-    knobBox (*gain, gainCentreX, 39.4f, 32.7f, true);
-    knobBox (*q, 328.7f + dynShift(), 43.9f, 28.3f, false);
-    knobBox (*depth, depthX(), 43.9f, 24.0f, false);
-    // attack / release (+ density for spectral bands: the three close up)
-    const float sp = specAmt.current;
-    knobBox (*attack, attackX(), 59.0f, 15.0f - 2.0f * sp, false);
-    knobBox (*release, releaseX(), 59.0f, 15.0f - 2.0f * sp, false);
-    knobBox (*density, 387.0f, 59.0f, 13.0f, false);
+    knobBox (*gain, gainX(), 119.0f, 34.0f, true);
+    knobBox (*depth, depthX(), 124.0f, 30.0f, false);
 
-    // tab icons
-    centred (clearDynButton, 177.7f, -4.5f, 21.0f, 21.0f);
-    centred (dynBypassButton, 205.0f, -10.4f, 21.0f, 21.0f);
-    centred (spectralButton, 233.5f, -14.9f, 25.0f, 21.0f);
-    centred (expandButton, 266.0f, -11.9f, 21.0f, 21.0f);
-    centred (collapseButton, 276.0f, -13.0f, 19.0f, 19.0f);
+    auto button = [this] (IslandButton& b, float cx, float cy) { b.setBounds (box (cx, cy, 27.0f, 27.0f)); };
+    constexpr float row = 165.0f;
+    button (powerButton, x0 + 30.0f, row);
+    button (dynamicsButton, x0 + 66.0f, row);
+    button (listenButton, x0 + 102.0f, row);
+    button (notesButton, x0 + 138.0f, row);
+    button (prevButton, x1 - 130.0f, row);
+    button (nextButton, x1 - 90.0f, row);
+    button (splitButton, x1 - 58.0f, row);
+    button (closeButton, x1 - 27.0f, row);
 
-    // dynamics section (expanded)
-    centred (*autoBox, 304.0f, -12.0f, 18.0f, 12.0f);
-    threshold->setBounds (box (297.0f, -3.0f, 14.0f, 98.0f));
-    centred (sidechainButton, 327.0f, -11.0f, 18.0f, 18.0f);
-    centred (auditionButton, 356.0f, -11.0f, 18.0f, 18.0f);
-    centred (tiltButton, 385.0f, -11.0f, 18.0f, 18.0f);
-    triggerButton->setBounds (box (321.0f, 8.0f, 70.0f, 20.0f));
+    // dynamics section, around its own middle
+    const float m = sectionX(), sp = specAmt.current;
+    autoBox->setBounds (box (m - 122.0f, 86.0f, 20.0f, 15.0f));
+    threshold->setBounds (box (m - 122.0f, 139.0f, 18.0f, 84.0f));
+    knobBox (*attack, m - 74.0f + 2.0f * sp, 108.0f, 20.0f, false);
+    knobBox (*release, m - 18.0f - 10.0f * sp, 108.0f, 20.0f, false);
+    knobBox (*density, m + 20.0f, 108.0f, 20.0f, false);
+    triggerButton->setBounds (box (m + 88.0f, 108.0f, 80.0f, 27.0f));
+    button (dynBypassButton, m - 84.0f, row);
+    button (spectralButton, m - 48.0f, row);
+    button (tiltButton, m - 12.0f, row);
+    button (sidechainButton, m + 40.0f, row);
+    button (auditionButton, m + 76.0f, row);
+    button (clearDynButton, m + 116.0f, row);
 
-    // right column
-    centred (gainQButton, 291.0f + dynShift(), 17.0f, 24.0f, 22.0f);
-    centred (prevButton, 390.0f + sh, 12.0f, 15.0f, 18.0f);
-    centred (nextButton, 420.0f + sh, 12.0f, 15.0f, 18.0f);
-    centred (closeButton, (float) collapsedWidth + sh - tileSize * 0.5f, tileSize * 0.5f, 21.0f, 21.0f);
-    placement->setBounds (box ((float) collapsedWidth - 91.0f + sh, 37.0f, 91.0f, 25.0f));
-    centred (splitButton, 423.0f + sh, 78.0f, 19.0f, 19.0f);
-
-    // cross-fades: the tab icons follow the dynamics amount, the dynamics section the expand amount
     auto fade = [] (juce::Component& c, float a)
     {
         c.setAlpha (juce::jlimit (0.0f, 1.0f, a));
         c.setVisible (a > 0.02f);
         c.setInterceptsMouseClicks (a > 0.5f, a > 0.5f);
     };
-    const float d = dynAmt.current, x = expAmt.current;
-    for (auto* c : std::initializer_list<juce::Component*> { &clearDynButton, &dynBypassButton, &spectralButton })
-        fade (*c, d);
-    fade (expandButton, d * (1.0f - x));
-    fade (collapseButton, x);
-    for (auto* c : std::initializer_list<juce::Component*> { threshold.get(), autoBox.get(), triggerButton.get(), attack.get(), release.get(), &sidechainButton, &auditionButton })
-        fade (*c, x * x);
-    for (auto* c : std::initializer_list<juce::Component*> { density.get(), &tiltButton })
-        fade (*c, x * x * sp);
+    const float x = expAmt.current * expAmt.current;
+    for (auto* c : std::initializer_list<juce::Component*> { threshold.get(), autoBox.get(), triggerButton.get(), attack.get(), release.get(),
+                                                             &dynBypassButton, &spectralButton, &sidechainButton, &auditionButton, &clearDynButton })
+        fade (*c, x);
+    fade (*density, x * sp);
+    fade (tiltButton, x * sp);
     fade (*depth, depthAmt.current * depthAmt.current);
 }
 
 void BandPanel::paintBackground (juce::Graphics& g)
 {
     const auto col = bandColour (band);
-    const float W = (float) collapsedWidth + shift();
+    const float top = toLocal (0.0f, 0.0f).y, bottom = toLocal (0.0f, bodyHeight).y;
 
-    // soft shadow around the island, only outside it (inside, the glass shows what's behind)
+    // soft shadow, only outside the glass (inside, what's behind shows through)
     {
         juce::Path outside;
         outside.addRectangle (getLocalBounds().toFloat());
@@ -787,83 +773,44 @@ void BandPanel::paintBackground (juce::Graphics& g)
         outside.setUsingNonZeroWinding (false);
         g.saveState();
         g.reduceClipRegion (outside);
-        juce::DropShadow (juce::Colours::black.withAlpha (0.5f), 14, { 0, 4 }).drawForPath (g, outline);
+        juce::DropShadow (juce::Colours::black.withAlpha (0.5f), 18, { 0, 5 }).drawForPath (g, outline);
         g.restoreState();
     }
 
-    // glass: a light, dark-cool tint over the display's frosted (blurred) backdrop, so what's behind shows through
-    const auto top = toLocal (0.0f, -26.0f).y, bottom = toLocal (0.0f, bodyHeight + bulge).y;
-    g.setGradientFill (juce::ColourGradient (ink::glassTop.withAlpha (0.36f), 0.0f, top, ink::glassBottom.withAlpha (0.46f), 0.0f, bottom, false));
+    // smoked glass over the display's frosted backdrop: lighter at the top, a sheen under the arch
+    juce::ColourGradient tint (juce::Colour (0xff4a4753).withAlpha (0.34f), 0.0f, top, juce::Colour (0xff141317).withAlpha (0.6f), 0.0f, bottom, false);
+    tint.addColour (0.45, juce::Colour (0xff25232a).withAlpha (0.46f));
+    g.setGradientFill (tint);
+    g.fillPath (outline);
+    g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha (0.1f), 0.0f, top, juce::Colours::white.withAlpha (0.0f), 0.0f, top + ui (62.0f), false));
     g.fillPath (outline);
 
-    g.saveState();
-    g.reduceClipRegion (outline);
-
-    // dynamics tab: lifted (a little lighter, faintly tinted by the band), fading out down its left flank;
-    // a light chevron edge on its right
-    if (dynAmt.current > 0.01f)
+    // where the dynamics section sits, the glass is a touch darker
+    if (expAmt.current > 0.01f)
     {
-        const float a = dynAmt.current;
-        // an elliptical glow (unit circle stretched over the plateau) so the left flank and the bottom fade out
-        const auto lift = juce::Colours::white.interpolatedWith (col, 0.12f);
-        juce::ColourGradient fill (lift.withAlpha (0.095f * a), 0.0f, 0.0f, lift.withAlpha (0.0f), 1.0f, 0.0f, true);
-        fill.addColour (0.5, lift.withAlpha (0.075f * a));
-        const auto centre = toLocal (chevronX() - 42.0f - 0.5f * dynShift(), -28.0f);
-        juce::FillType glow (fill);
-        glow.transform = juce::AffineTransform::scale ((125.0f + 0.5f * dynShift()) * kScale, 38.0f * kScale).translated (centre);
-        g.setFillType (glow);
-        g.fillPath (dynTab);
-
-        // its right edge, a faint light line; expanded, the section seam grows out of it down to the bottom
-        const float cx = chevronX(), x = expAmt.current;
-        // the line fades in below the top edge, so nothing meets the outline at an angle
-        const float edgeAlpha = 0.09f * a * (1.0f - 0.5f * x);
-        g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha (0.0f), 0.0f, toLocal (0.0f, -24.0f).y,
-                                                 juce::Colours::white.withAlpha (edgeAlpha), 0.0f, toLocal (0.0f, -13.0f).y, false));
-        g.strokePath (tabEdge(), juce::PathStrokeType (1.0f));
-        if (x > 0.02f)
-        {
-            juce::Path seam;
-            seam.startNewSubPath (toLocal (cx - 1.0f, -15.0f));   // the edge's outermost point
-            seam.cubicTo (toLocal (cx + 5.0f, 16.0f), toLocal (cx + 5.0f, 66.0f), toLocal (cx, bodyHeight + 6.0f));
-            g.setColour (juce::Colours::white.withAlpha (0.07f * a * x));
-            g.strokePath (seam, juce::PathStrokeType (1.0f));
-        }
+        const auto r = juce::Rectangle<float> (ui (266.0f), ui (112.0f)).withCentre (toLocal (sectionX(), 133.0f));
+        g.setColour (juce::Colours::black.withAlpha (0.16f * expAmt.current));
+        g.fillRoundedRectangle (r, ui (12.0f));
+        g.setColour (juce::Colours::white.withAlpha (0.05f * expAmt.current));
+        g.drawRoundedRectangle (r.reduced (0.5f), ui (12.0f), 1.0f);
     }
 
-    // corner tiles behind the power (top left) and delete (top right) buttons, flush with the corners
-    for (const float x : { 0.0f, W - tileSize })
-    {
-        const auto tile = juce::Rectangle<float> (toLocal (x, 0.0f), toLocal (x + tileSize, tileSize - 0.5f));
-        const float rad = 6.0f * kScale;
-        g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha (0.055f), 0.0f, tile.getY(),
-                                                 juce::Colours::white.withAlpha (0.03f), 0.0f, tile.getBottom(), false));
-        g.fillRoundedRectangle (tile, rad);
-        g.setColour (juce::Colours::black.withAlpha (0.25f));
-        g.drawRoundedRectangle (tile.translated (0.0f, 0.75f).reduced (0.5f), rad, 1.0f);
-        g.setColour (juce::Colours::white.withAlpha (0.05f));
-        g.drawRoundedRectangle (tile.reduced (0.5f), rad, 1.0f);
-    }
-
-    g.restoreState();
-
-    // hairline edge all round
-    g.setColour (juce::Colours::white.withAlpha (0.075f));
+    // hairline edge: lit from above
+    juce::ColourGradient edge (juce::Colours::white.withAlpha (0.34f), 0.0f, top, juce::Colours::white.withAlpha (0.16f), 0.0f, bottom, false);
+    edge.addColour (0.35, juce::Colours::white.withAlpha (0.12f));
+    g.setGradientFill (edge);
     g.strokePath (outline, juce::PathStrokeType (1.0f));
 
-    // along the top, a light in the band's colour over the plateau, fading out down both flanks
+    // along the arch, the band's colour, fading out towards the shoulders
     {
-        g.saveState();
-        g.reduceClipRegion (juce::Rectangle<int> (0, 0, getWidth(), (int) toLocal (0.0f, 4.0f).y));
-        const float x0 = toLocal (110.0f, 0.0f).x, x1 = toLocal (390.0f + dynShift(), 0.0f).x;
-        const float c0 = toLocal (200.0f, 0.0f).x, c1 = toLocal (275.0f + dynShift(), 0.0f).x;
-        const auto edgeCol = col.interpolatedWith (juce::Colours::white, 0.2f);
-        juce::ColourGradient edge (edgeCol.withAlpha (0.0f), x0, 0.0f, edgeCol.withAlpha (0.0f), x1, 0.0f, false);
-        edge.addColour ((double) ((c0 - x0) / (x1 - x0)), edgeCol.withAlpha (0.5f));
-        edge.addColour ((double) ((c1 - x0) / (x1 - x0)), edgeCol.withAlpha (0.42f));
-        g.setGradientFill (edge);
-        g.strokePath (outline, juce::PathStrokeType (1.2f));
-        g.restoreState();
+        const float R = archRadius(), h = half(), a = std::asin ((h - 12.0f) / R);
+        juce::Path arch;
+        addArch (arch, a);
+        const auto bright = col.interpolatedWith (juce::Colours::white, 0.12f);
+        juce::ColourGradient rim (bright.withAlpha (0.0f), toLocal (-h + 12.0f, 0.0f).x, 0.0f, bright.withAlpha (0.0f), toLocal (h - 12.0f, 0.0f).x, 0.0f, false);
+        rim.addColour (0.5, bright.withAlpha (0.85f));
+        g.setGradientFill (rim);
+        g.strokePath (arch, juce::PathStrokeType (1.4f));
     }
 }
 
@@ -881,76 +828,70 @@ void BandPanel::paint (juce::Graphics& g)
     g.drawImage (backgroundCache, getLocalBounds().toFloat(), juce::RectanglePlacement::stretchToFit);
 }
 
-void BandPanel::paintLabel (juce::Graphics& g, st::Knob& k, const juce::String& label, juce::Point<float> c)
+void BandPanel::paintCaption (juce::Graphics& g, juce::Point<float> centre, std::initializer_list<std::pair<juce::String, juce::String>> parts, float size, float alpha) const
 {
-    const bool showValue = k.isMouseOverOrDragging() && k.isEnabled();
-    g.setFont (st::fonts::semibold (fs (12.5f)));
-    g.setColour (k.isEnabled() ? ink::label : ink::faint);
-    g.drawText (showValue ? k.getParameter().getCurrentValueAsText() : label,
-                juce::Rectangle<float> (90.0f, 14.0f).withCentre (c), juce::Justification::centred, false);
+    // "Name value  Name value", centred as one line: names light, values quieter
+    const auto nameFont = st::fonts::semibold (ui (size)), valueFont = st::fonts::medium (ui (size));
+    const float gap = ui (size * 0.28f), between = ui (size * 0.95f);
+    float total = -between;
+    for (auto& [name, value] : parts)
+        total += st::fonts::stringWidth (nameFont, name) + (value.isEmpty() ? 0.0f : (name.isEmpty() ? 0.0f : gap) + st::fonts::stringWidth (valueFont, value)) + between;
+    float x = centre.x - total * 0.5f;
+    auto draw = [&] (const juce::String& s, const juce::Font& f, juce::Colour c)
+    {
+        const float w = st::fonts::stringWidth (f, s);
+        g.setFont (f);
+        g.setColour (c.withMultipliedAlpha (alpha));
+        g.drawText (s, juce::Rectangle<float> (x, centre.y - 8.0f, w + 2.0f, 16.0f), juce::Justification::centredLeft, false);
+        x += w;
+    };
+    for (auto& [name, value] : parts)
+    {
+        if (name.isNotEmpty()) draw (name, nameFont, ink::label);
+        if (value.isNotEmpty()) { if (name.isNotEmpty()) x += gap; draw (value, valueFont, ink::value); }
+        x += between;
+    }
 }
 
 void BandPanel::paintOverChildren (juce::Graphics& g)
 {
     const auto p = proc.getBand (band);
-    const float sh = shift();
+    const float x1 = half();
 
-    paintLabel (g, *freq, "FREQ", toLocal (140.0f, 84.5f));
-    paintLabel (g, *gain, "GAIN", toLocal (gainCentreX, 91.0f));
-    paintLabel (g, *q, "Q", toLocal (328.7f + dynShift(), 84.5f));
+    const bool fine = gain->isMouseOverOrDragging();
+    if (st::dsp::eq::hasGain (p.shape))
+    {
+        const auto at = toLocal (gainX(), 184.0f);
+        if (std::abs (p.dynRange) > 0.05f || gain->isRimActive())
+            paintCaption (g, at, { { "Gain", signedDb (p.gain, fine && ! gain->isRimActive()) }, { "Range", signedDb (p.dynRange, gain->isRimActive()) } }, 14.0f, 1.0f);
+        else
+            paintCaption (g, at, { { "Gain", signedDb (p.gain, fine) } }, 14.0f, 1.0f);
+    }
     if (depthAmt.current > 0.02f)
+        paintCaption (g, toLocal (depthX(), 184.0f), { { "Depth", juce::String (juce::roundToInt (p.depth)) + "%" } }, 14.0f, depthAmt.current * depthAmt.current);
+
+    if (numSelected > 1)
     {
-        g.saveState();
-        g.setOpacity (depthAmt.current);
-        paintLabel (g, *depth, "DEPTH", toLocal (depthX(), 84.5f));
-        g.restoreState();
+        g.setFont (st::fonts::semibold (ui (13.5f)));
+        g.setColour (ink::value);
+        g.drawText (juce::String (numSelected) + " selected", box (x1 - 76.0f, 88.0f, 120.0f, 17.0f).toFloat(), juce::Justification::centredLeft, false);
     }
 
-    // centre references with a small tick: "0 dB" over Gain on the plateau (when there is no dynamics tab), "1" over Q
-    g.setFont (st::fonts::medium (fs (10.5f)));
-    if (dynAmt.current < 0.98f && st::dsp::eq::hasGain (p.shape))
-    {
-        g.setColour (ink::text.withAlpha (1.0f - dynAmt.current));
-        g.drawText ("0 dB", juce::Rectangle<float> (40.0f, 12.0f).withCentre (toLocal (gainCentreX, -13.0f)), juce::Justification::centred, false);
-        g.fillRect (juce::Rectangle<float> (1.0f, 3.0f * kScale).withCentre (toLocal (gainCentreX, -5.5f)));
-    }
-    if (st::dsp::eq::hasQ (p.shape))
-    {
-        const float qx = 328.7f + dynShift();
-        g.setColour (ink::text);
-        g.drawText ("1", juce::Rectangle<float> (20.0f, 12.0f).withCentre (toLocal (qx, 6.0f)), juce::Justification::centred, false);
-        g.fillRect (juce::Rectangle<float> (1.0f, 3.0f * kScale).withCentre (toLocal (qx, 13.0f)));
-    }
-
-    // "(multiple)" when several bands are edited and there is no slope to show
-    if (numSelected > 1 && ! slope->isVisible())
-    {
-        g.setFont (st::fonts::semibold (fs (12.5f)));
-        g.setColour (ink::text);
-        g.drawText ("(multiple)", slope->getBounds().toFloat(), juce::Justification::centred, false);
-    }
-
-    // band number between the nav arrows (dim, like the arrows)
-    g.setFont (st::fonts::medium (fs (11.5f)));
-    g.setColour (p.bypass ? ink::faint : ink::text);
-    g.drawText (juce::String (band + 1), juce::Rectangle<float> (20.0f, 14.0f).withCentre (toLocal (405.0f + sh, 12.0f)), juce::Justification::centred, false);
+    g.setFont (st::fonts::semibold (ui (15.5f)));
+    g.setColour (p.bypass ? ink::faint : ink::label);
+    g.drawText (juce::String (band + 1), box (x1 - 110.0f, 165.0f, 26.0f, 18.0f).toFloat(), juce::Justification::centred, false);
 
     if (expAmt.current > 0.02f)
     {
-        g.setFont (st::fonts::semibold (fs (10.5f)));
-        g.setColour (ink::text.withAlpha (expAmt.current * expAmt.current));
-        auto caption = [&] (st::Knob& k, const char* text, float x)
+        const float a = expAmt.current * expAmt.current, m = sectionX(), sp = specAmt.current;
+        auto caption = [&] (st::Knob& k, const char* text, float x, float alpha)
         {
-            g.drawText (k.isMouseOverOrDragging() ? k.getParameter().getCurrentValueAsText() : juce::String (text),
-                        juce::Rectangle<float> (60.0f, 12.0f).withCentre (toLocal (x, 84.0f)), juce::Justification::centred, false);
+            const bool value = k.isMouseOverOrDragging();
+            paintCaption (g, toLocal (x, 141.0f), { { value ? juce::String() : juce::String (text), value ? k.getParameter().getCurrentValueAsText() : juce::String() } }, 12.5f, alpha);
         };
-        caption (*attack, "A", attackX());
-        caption (*release, "R", releaseX());
-        if (specAmt.current > 0.02f)
-        {
-            g.setColour (ink::text.withAlpha (expAmt.current * expAmt.current * specAmt.current));
-            caption (*density, "DENS", 387.0f);
-        }
+        caption (*attack, "Attack", m - 74.0f + 2.0f * sp, a);
+        caption (*release, "Release", m - 18.0f - 10.0f * sp, a);
+        if (sp > 0.02f) caption (*density, "Density", m + 20.0f, a * sp);
     }
 }
 
