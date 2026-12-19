@@ -49,7 +49,7 @@ struct Tally
         ++count;
         if (! ok) { ++bad; if (examples.size() < 6) examples.add (example); }
     }
-    void near (double got, double expected, double tolerance, const juce::String& name)
+    void isNear (double got, double expected, double tolerance, const juce::String& name)
     {
         const double d = std::abs (got - expected);
         worst = juce::jmax (worst, d);
@@ -176,7 +176,7 @@ void expectValues (StEqProcessor& p, const Released& rel, const juce::String& st
     for (auto& r : rel.params)
     {
         if (except.contains (r.id)) continue;
-        if (auto* q = p.apvts.getParameter (r.id)) t.near (q->getValue(), r.values.at (state), kValueTolerance, r.id);
+        if (auto* q = p.apvts.getParameter (r.id)) t.isNear (q->getValue(), r.values.at (state), kValueTolerance, r.id);
         else t.add (false, r.id + " is gone");
     }
 }
@@ -213,7 +213,7 @@ void testParameters (const Released& rel)
         labels.add (q->getLabel() == r.label, r.id);
         automatable.add (q->isAutomatable(), r.id);
         steps.add (stepsOf (*q) == r.steps, r.id + " has " + juce::String (stepsOf (*q)) + ", had " + juce::String (r.steps));
-        defaults.near (q->getDefaultValue(), r.def, kValueTolerance, r.id);
+        defaults.isNear (q->getDefaultValue(), r.def, kValueTolerance, r.id);
         for (auto& [percent, t] : r.text)
             text.add (q->getText ((float) percent * 0.01f, 200) == t, r.id + " at " + juce::String (percent) + "%: " + q->getText ((float) percent * 0.01f, 200) + ", was " + t);
         if (r.steps > 0)
@@ -250,7 +250,7 @@ void testRanges (const Released& rel)
                 auto* q = p.apvts.getParameter (r.id);
                 const auto it = old.find (r.id);
                 if (q == nullptr || it == old.end()) { t.add (false, r.id + " missing"); continue; }
-                t.near (q->convertFrom0to1 ((float) percent * 0.01f), it->second, plainTolerance (it->second, *q), r.id + " at " + juce::String (percent) + "%");
+                t.isNear (q->convertFrom0to1 ((float) percent * 0.01f), it->second, plainTolerance (it->second, *q), r.id + " at " + juce::String (percent) + "%");
             }
         }
         std::cout << "    " << v << ": " << t.count << " points, largest difference " << t.worst << "\n";
@@ -279,7 +279,7 @@ void testStates (const Released& rel)
             {
                 Tally t (name + " plain values");
                 for (auto& [id, plain] : plainValues (blob))
-                    if (auto* q = p.apvts.getParameter (id)) t.near (q->convertFrom0to1 (q->getValue()), plain, plainTolerance (plain, *q), id);
+                    if (auto* q = p.apvts.getParameter (id)) t.isNear (q->convertFrom0to1 (q->getValue()), plain, plainTolerance (plain, *q), id);
                 worstPlain = juce::jmax (worstPlain, t.worst);
             }
 
@@ -419,7 +419,7 @@ void testOddStates (const Released& rel)
         }));
         expectValues (p, rel, "preset_b", "states with missing parameters: the others", missing);
         Tally t ("missing parameters are at their default in a new instance");
-        for (auto& id : missing) t.near (p.param (id).getValue(), p.param (id).getDefaultValue(), kValueTolerance, id);
+        for (auto& id : missing) t.isNear (p.param (id).getValue(), p.param (id).getDefaultValue(), kValueTolerance, id);
     }
 
     // parameters added since the release start at their default with an old session
@@ -580,7 +580,7 @@ void testOldBinaries (const Released& rel)
             st::pumpMessages (0.03);
             Tally t (juce::String (v) + " reads the new " + s + " state");
             for (auto& r : rel.params)
-                if (auto* q = p.apvts.getParameter (r.id)) t.near (old.get (r), q->getValue(), kValueTolerance, r.id);
+                if (auto* q = p.apvts.getParameter (r.id)) t.isNear (old.get (r), q->getValue(), kValueTolerance, r.id);
         }
     }
 }
