@@ -14,6 +14,15 @@ namespace
                       : (over < 0.5f * kKnee ? (over + 0.5f * kKnee) * (over + 0.5f * kKnee) / (2.0f * kKnee) : over);
         return 1.0f - std::exp (-t / 8.0f);
     }
+
+    /** The same without branches or calls, for loops over bins. */
+    inline float quickAmount (float over) noexcept
+    {
+        constexpr float half = 0.5f * kKnee;
+        const float bend = (over + half) * (over + half) / (2.0f * kKnee);
+        const float t = over <= -half ? 0.0f : (over < half ? bend : over);
+        return 1.0f - st::dsp::quickExp (-t / 8.0f);
+    }
 }
 
 int SpectralDynamics::fftOrderFor (int resolution, double sr) noexcept
@@ -135,22 +144,40 @@ const float* SpectralDynamics::detectorPower (int source, Placement place) noexc
     auto& out = power[(size_t) idx];
     if (powerReady[(size_t) idx]) return out.data();
 
-    const auto* L = stft.getSideSpectrum (source * 2);
-    const auto* R = stft.getSideSpectrum (source * 2 + 1);
+    // Spectra are made when asked for. A mono track's dry signal is the same in both channels.
+    const bool same = source == 0 && numCh < 2;
+    const auto needs = [&] (int channel) { return reinterpret_cast<const float*> (stft.getSideSpectrum (source * 2 + (same ? 0 : channel))); };
     const float norm = stft.getSineNormalisation() * stft.getSineNormalisation();
-    for (int k = 0; k < bins; ++k)
+    float* o = out.data();
+    const auto one = [&] (const float* x) { for (int k = 0; k < bins; ++k) o[k] = (x[2 * k] * x[2 * k] + x[2 * k + 1] * x[2 * k + 1]) * norm; };
+    const auto both = [&] (float sign)
     {
-        float pw;
-        switch (place)
+        const float* l = needs (0);
+        const float* r = needs (1);
+        for (int k = 0; k < bins; ++k)
         {
-            case Placement::stereo: pw = juce::jmax (std::norm (L[k]), std::norm (R[k])); break;
-            case Placement::left:   pw = std::norm (L[k]); break;
-            case Placement::right:  pw = std::norm (R[k]); break;
-            case Placement::mid:    pw = std::norm (0.5f * (L[k] + R[k])); break;
-            case Placement::side:   pw = std::norm (0.5f * (L[k] - R[k])); break;
-            default:                pw = 0.0f; break;
+            const float re = 0.5f * (l[2 * k] + sign * r[2 * k]), im = 0.5f * (l[2 * k + 1] + sign * r[2 * k + 1]);
+            o[k] = (re * re + im * im) * norm;
         }
-        out[(size_t) k] = pw * norm;
+    };
+    switch (place)
+    {
+        case Placement::stereo:
+        {
+            const float* l = needs (0);
+            if (same) { one (l); break; }
+            const float* r = needs (1);
+            for (int k = 0; k < bins; ++k)
+            {
+                const float a = l[2 * k] * l[2 * k] + l[2 * k + 1] * l[2 * k + 1], b = r[2 * k] * r[2 * k] + r[2 * k + 1] * r[2 * k + 1];
+                o[k] = (a > b ? a : b) * norm;
+            }
+            break;
+        }
+        case Placement::left:  one (needs (0)); break;
+        case Placement::right: one (needs (1)); break;
+        case Placement::mid:   both (1.0f); break;
+        case Placement::side:  both (-1.0f); break;
     }
     powerReady[(size_t) idx] = true;
     return out.data();
@@ -206,12 +233,23 @@ void SpectralDynamics::frame() noexcept
         y = smooth[(size_t) s1];
         for (int k = s1; k >= s0; --k) { const float c = b.coef[(size_t) k]; y = smooth[(size_t) k] + c * (y - smooth[(size_t) k]); smooth[(size_t) k] = y; }
 
+        {
+            const float* sm = smooth.data();
+            const float* offset = b.offset.data();
+            float* env = b.env.data();
+            const float att = b.att, rel = b.rel;
+            constexpr float toDb = 4.3429448190325183f;   // 10 / ln 10
+            for (int k = d0; k <= d1; ++k)
+            {
+                const float lv = toDb * st::dsp::quickLog (sm[k] + 1.0e-12f) + offset[k];
+                const float e = env[k];
+                env[k] = e + (lv > e ? att : rel) * (lv - e);
+            }
+        }
         float levelMax = -100.0f, weightSum = 0.0f, weighted = 0.0f;
         for (int k = d0; k <= d1; ++k)
         {
-            const float lv = 10.0f * std::log10 (smooth[(size_t) k] + 1.0e-12f) + b.offset[(size_t) k];
-            float& e = b.env[(size_t) k];
-            e += (lv > e ? b.att : b.rel) * (lv - e);
+            const float e = b.env[(size_t) k];
             const float w = free ? 1.0f : std::abs (b.delta[(size_t) k]);
             weightSum += w;
             weighted += w * juce::jmax (-100.0f, e);
@@ -235,14 +273,18 @@ void SpectralDynamics::frame() noexcept
         hi = juce::jmax (hi, b.k1);
 
         const float freeAmount = free ? mapAmount (levelMax - thr) : 0.0f;
+        {
+            float* a = smooth.data();   // done with the detector: room for the amounts
+            const float* env = b.env.data();
+            if (free) std::fill (a + b.k0, a + b.k1 + 1, freeAmount);
+            else      for (int k = b.k0; k <= b.k1; ++k) a[k] = quickAmount (env[k] - thr);
+            const float* delta = b.delta.data();
+            float* gain = g.data();
+            for (int k = b.k0; k <= b.k1; ++k) { a[k] *= delta[k]; gain[k] += a[k]; }
+        }
         float peak = 0.0f;
         for (int k = b.k0; k <= b.k1; ++k)
-        {
-            const float a = free ? freeAmount : mapAmount (b.env[(size_t) k] - thr);
-            const float d = b.delta[(size_t) k] * a;
-            g[(size_t) k] += d;
-            if (std::abs (d) > std::abs (peak)) peak = d;
-        }
+            if (std::abs (smooth[(size_t) k]) > std::abs (peak)) peak = smooth[(size_t) k];
 
         auto& m = meters[(size_t) bi];
         m.dynDb.store (peak, std::memory_order_relaxed);
@@ -260,32 +302,55 @@ void SpectralDynamics::frame() noexcept
 
     if (bypass) return;
 
-    // Apply: stereo / left / right per channel, then mid / side.
-    auto* L = stft.getSpectrum (0);
-    auto* R = numCh > 1 ? stft.getSpectrum (1) : nullptr;
-    auto toGain = [] (float db) { return std::pow (10.0f, db * 0.05f); };
+    // Apply: stereo / left / right per channel, then mid / side. A placement adds its dB where it has any.
+    const auto has = [this] (int p) { return gainLo[(size_t) p] <= gainHi[(size_t) p]; };
+    const auto toGains = [&] (int a, int b, int lo, int hi)   // smooth = gain of placement a (+ b)
+    {
+        float* g = smooth.data();
+        std::fill (g + lo, g + hi + 1, 0.0f);
+        for (int p : { a, b })
+            if (p >= 0 && has (p))
+                for (int k = gainLo[(size_t) p]; k <= gainHi[(size_t) p]; ++k) g[k] += gainDb[(size_t) p][(size_t) k];
+        for (int k = lo; k <= hi; ++k) g[k] = st::dsp::quickDbToGain (g[k]);
+    };
     const int st = (int) Placement::stereo, pl = (int) Placement::left, pr = (int) Placement::right;
     const int lo = juce::jmin (gainLo[(size_t) st], gainLo[(size_t) pl], gainLo[(size_t) pr]);
     const int hi = juce::jmax (gainHi[(size_t) st], gainHi[(size_t) pl], gainHi[(size_t) pr]);
-    auto gAt = [this] (int p, int k) { return gainLo[(size_t) p] <= gainHi[(size_t) p] && k >= gainLo[(size_t) p] && k <= gainHi[(size_t) p] ? gainDb[(size_t) p][(size_t) k] : 0.0f; };
-    for (int k = lo; k <= hi; ++k)
+    auto* L = reinterpret_cast<float*> (stft.getSpectrum (0));
+    auto* R = numCh > 1 ? reinterpret_cast<float*> (stft.getSpectrum (1)) : nullptr;
+    const auto scale = [this, lo, hi] (float* x)
     {
-        const float s = gAt (st, k);
-        L[k] *= toGain (s + gAt (pl, k));
-        if (R != nullptr) R[k] *= toGain (s + gAt (pr, k));
+        const float* g = smooth.data();
+        for (int k = lo; k <= hi; ++k) { x[2 * k] *= g[k]; x[2 * k + 1] *= g[k]; }
+    };
+    if (lo <= hi)
+    {
+        toGains (st, pl, lo, hi);
+        scale (L);
+        if (R != nullptr)
+        {
+            if (has (pl) || has (pr)) toGains (st, pr, lo, hi);
+            scale (R);
+        }
     }
 
-    if (R != nullptr)
+    const int pm = (int) Placement::mid, ps = (int) Placement::side;
+    const int lo2 = juce::jmin (gainLo[(size_t) pm], gainLo[(size_t) ps]);
+    const int hi2 = juce::jmax (gainHi[(size_t) pm], gainHi[(size_t) ps]);
+    if (R != nullptr && lo2 <= hi2)
     {
-        const int pm = (int) Placement::mid, ps = (int) Placement::side;
-        const int lo2 = juce::jmin (gainLo[(size_t) pm], gainLo[(size_t) ps]);
-        const int hi2 = juce::jmax (gainHi[(size_t) pm], gainHi[(size_t) ps]);
+        const auto& gm = gainDb[(size_t) pm];
+        const auto& gs = gainDb[(size_t) ps];
         for (int k = lo2; k <= hi2; ++k)
         {
-            const auto m = 0.5f * (L[k] + R[k]) * toGain (gAt (pm, k));
-            const auto sd = 0.5f * (L[k] - R[k]) * toGain (gAt (ps, k));
-            L[k] = m + sd;
-            R[k] = m - sd;
+            const float a = has (pm) && k >= gainLo[(size_t) pm] && k <= gainHi[(size_t) pm] ? st::dsp::quickDbToGain (gm[(size_t) k]) : 1.0f;
+            const float b = has (ps) && k >= gainLo[(size_t) ps] && k <= gainHi[(size_t) ps] ? st::dsp::quickDbToGain (gs[(size_t) k]) : 1.0f;
+            for (int c = 2 * k; c < 2 * k + 2; ++c)
+            {
+                const float m = 0.5f * (L[c] + R[c]) * a, sd = 0.5f * (L[c] - R[c]) * b;
+                L[c] = m + sd;
+                R[c] = m - sd;
+            }
         }
     }
 }

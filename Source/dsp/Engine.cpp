@@ -22,7 +22,7 @@ PhaseConfig PhaseConfig::make (ProcMode mode, int resolution, double sr)
             c.firLength = 2 * c.firDelay;
             c.fftSize = 4 * c.firDelay;
             c.partition = c.firDelay;
-            c.latency = c.partition + c.firDelay;
+            c.latency = c.firDelay;
             break;
 
         case ProcMode::linearPhase:
@@ -32,7 +32,7 @@ PhaseConfig PhaseConfig::make (ProcMode mode, int resolution, double sr)
             c.firDelay = c.firLength / 2;
             c.fftSize = c.firLength;
             c.partition = juce::jlimit (128, 2048, c.firLength / 32);
-            c.latency = c.firDelay + c.partition;
+            c.latency = c.firDelay;
             break;
         }
     }
@@ -54,7 +54,7 @@ void Engine::prepare (double sr, int maxBlockSize, int numChannels, ProcMode mod
     bypassBuf.setSize (2, maxBlock, false, true, true);
     bypassMix.prepare (sampleRate, 30.0);
     bypassMix.setCurrentAndTarget (0.0f);
-    ms.setSize (2, kSubBlock, false, true, true);
+    ms.setSize (2, juce::jmax ((int) kSubBlock, maxBlock), false, true, true);
 
     // depth: early reflections between 5 and 31 ms (alternating sides), damped above ~7 kHz; short allpasses
     // (1.7 / 3.1 / 4.3 ms, slightly different per band so neighbouring bands don't fuse) decorrelate the side
@@ -108,7 +108,7 @@ void Engine::setMode (ProcMode mode, int resolution, bool spectralOn)
     else            spectral.release();
 
     if (mode != ProcMode::zeroLatency)
-        convolver.prepare (config.partition, config.firLength, numCh, 4);
+        convolver.prepare (config.partition, config.firLength, numCh, 4, PartitionedConvolver::Timing::immediate);
 
     const int delay = juce::jmax (1, config.latency);
     dryDelay.prepare (2, delay);
@@ -214,31 +214,33 @@ void Engine::runDetector (int index, const float* const* src, int numSrc, int n)
     auto& b = bands[(size_t) index];
     if (b.detectorDirty) updateDetector (b);
 
-    const auto place = b.params.place;
     const float* L = src[0];
     const float* R = numSrc > 1 ? src[1] : src[0];
-
-    auto filt = [&b] (int ch, float x) noexcept
+    float x[kSubBlock], y[kSubBlock];
+    const bool both = b.params.place == Placement::stereo;
+    switch (b.params.place)
     {
-        if (b.det0) x = b.detector[0].processSample (ch, x);
-        if (b.det1) x = b.detector[1].processSample (ch, x);
-        return x;
-    };
+        case Placement::stereo: std::copy (L, L + n, x); std::copy (R, R + n, y); break;
+        case Placement::left:   std::copy (L, L + n, x); break;
+        case Placement::right:  std::copy (R, R + n, x); break;
+        case Placement::mid:    for (int i = 0; i < n; ++i) x[i] = 0.5f * (L[i] + R[i]); break;
+        case Placement::side:   for (int i = 0; i < n; ++i) x[i] = 0.5f * (L[i] - R[i]); break;
+    }
+    for (int k = 0; k < 2; ++k)
+        if (k == 0 ? b.det0 : b.det1)
+        {
+            if (both) b.detector[(size_t) k].process (x, y, n);
+            else      b.detector[(size_t) k].process (x, n, 0);
+        }
+    if (both) for (int i = 0; i < n; ++i) x[i] = juce::jmax (std::abs (x[i]), std::abs (y[i]));
+    else      for (int i = 0; i < n; ++i) x[i] = std::abs (x[i]);
 
     float env = b.env;
+    const float att = b.attCoeff, rel = b.relCoeff;
     for (int i = 0; i < n; ++i)
     {
-        float a;
-        switch (place)
-        {
-            case Placement::stereo: a = juce::jmax (std::abs (filt (0, L[i])), std::abs (filt (1, R[i]))); break;
-            case Placement::left:   a = std::abs (filt (0, L[i])); break;
-            case Placement::right:  a = std::abs (filt (0, R[i])); break;
-            case Placement::mid:    a = std::abs (filt (0, 0.5f * (L[i] + R[i]))); break;
-            case Placement::side:   a = std::abs (filt (0, 0.5f * (L[i] - R[i]))); break;
-            default:                a = 0.0f; break;
-        }
-        env += (a > env ? b.attCoeff : b.relCoeff) * (a - env);
+        const float a = x[i];
+        env += (a > env ? att : rel) * (a - env);
     }
     b.env = env < 1.0e-12f ? 0.0f : env;
 
@@ -275,8 +277,8 @@ void Engine::applyBand (Band& b, EqCascade& cascade, float* const* io, int n) no
     switch (b.params.place)
     {
         case Placement::stereo:
-            cascade.process (0, io[0], n);
-            if (stereo) cascade.process (1, io[1], n);
+            if (stereo) cascade.process (io[0], io[1], n);
+            else        cascade.process (0, io[0], n);
             break;
         case Placement::left:
             cascade.process (0, io[0], n);
@@ -294,6 +296,7 @@ void Engine::applyBand (Band& b, EqCascade& cascade, float* const* io, int n) no
             }
             float* m = ms.getWritePointer (0);
             float* s = ms.getWritePointer (1);
+            jassert (n <= ms.getNumSamples());
             for (int i = 0; i < n; ++i) encodeMidSide (io[0][i], io[1][i], m[i], s[i]);
             if (b.params.place == Placement::mid) cascade.process (0, m, n);
             else                                  cascade.process (1, s, n);
@@ -325,57 +328,92 @@ void Engine::applyBandWithDepth (Band& b, int index, float* const* io, int n) no
     const bool boost = st::dsp::eq::hasGain (p.shape) && (p.gain + (b.dynamic && ! b.spectral ? b.dynDb : 0.0f)) * global.gainScale > 0.0f;
 
     constexpr float direct = 0.6f, width = 0.42f, room = 0.6f, apG = 0.5f;
-    const int mask = roomMask;
-    float* rb = b.roomBuf.data();
+    float depth[kSubBlock], dl[kSubBlock], dr[kSubBlock], mid[kSubBlock], side[kSubBlock], erL[kSubBlock] {}, erR[kSubBlock] {};
     float d = b.depthNow;
     for (int i = 0; i < n; ++i)
     {
         d = d < target ? juce::jmin (target, d + depthStep) : juce::jmax (target, d - depthStep);
-        const float dl = io[0][i] - in[0][i], dr = io[1][i] - in[1][i];
-        const float m = 0.5f * (dl + dr), s = 0.5f * (dl - dr);
-
-        // early reflections of the boost's mid part (always read, so tails fade out when it turns into a cut)
-        b.roomLp += roomLpCoeff * ((boost ? m : 0.0f) - b.roomLp);
-        rb[b.roomPos] = b.roomLp;
-        float erL = 0.0f, erR = 0.0f;
-        for (const auto& t : roomTaps)
-        {
-            const float v = rb[(b.roomPos - t.delay) & mask];
-            erL += t.gl * v;
-            erR += t.gr * v;
-        }
-        b.roomPos = (b.roomPos + 1) & mask;
-
-        float outL, outR;
-        if (boost)
-        {
-            // decorrelated copy of the mid change, into the side (cancels in mono)
-            float x = m;
-            for (size_t k = 0; k < 3; ++k)
-            {
-                auto& buf = b.apBuf[k];
-                int& pos = b.apPos[k];
-                const float delayed = buf[(size_t) pos];
-                const float v = x + apG * delayed;
-                buf[(size_t) pos] = v;
-                pos = pos + 1 < (int) buf.size() ? pos + 1 : 0;
-                x = delayed - apG * v;
-            }
-            const float sL = direct * m + s + width * x;
-            const float sR = direct * m - s - width * x;
-            outL = in[0][i] + (1.0f - d) * dl + d * sL;
-            outR = in[1][i] + (1.0f - d) * dr + d * sR;
-        }
-        else
-        {
-            // the cut leaves the centre: its mid part fades with depth, the side part stays
-            outL = in[0][i] + (1.0f - d) * m + s;
-            outR = in[1][i] + (1.0f - d) * m - s;
-        }
-        io[0][i] = outL + d * room * erL;
-        io[1][i] = outR + d * room * erR;
+        depth[i] = d;
     }
     b.depthNow = d;
+    for (int i = 0; i < n; ++i)
+    {
+        dl[i] = io[0][i] - in[0][i];
+        dr[i] = io[1][i] - in[1][i];
+        mid[i] = 0.5f * (dl[i] + dr[i]);
+        side[i] = 0.5f * (dl[i] - dr[i]);
+    }
+
+    // early reflections of the boost's mid part (always read, so tails fade out when it turns into a cut). Every tap is
+    // longer than a sub-block, so writing it first and reading all taps afterwards changes nothing.
+    const int size = roomMask + 1;
+    float* rb = b.roomBuf.data();
+    float lp = b.roomLp;
+    for (int i = 0; i < n; ++i)
+    {
+        lp += roomLpCoeff * ((boost ? mid[i] : 0.0f) - lp);
+        rb[(b.roomPos + i) & roomMask] = lp;
+    }
+    b.roomLp = lp;
+    for (const auto& t : roomTaps)
+    {
+        const int at = (b.roomPos - t.delay) & roomMask, first = juce::jmin (n, size - at);
+        const float gl = t.gl, gr = t.gr;
+        const float* v = rb + at;
+        for (int i = 0; i < first; ++i) { erL[i] += gl * v[i]; erR[i] += gr * v[i]; }
+        v = rb - first;
+        for (int i = first; i < n; ++i) { erL[i] += gl * v[i]; erR[i] += gr * v[i]; }
+    }
+    b.roomPos = (b.roomPos + n) & roomMask;
+
+    if (boost)
+    {
+        // decorrelated copy of the mid change, into the side (cancels in mono); the allpasses are longer than a sub-block too
+        float x[kSubBlock];
+        std::copy (mid, mid + n, x);
+        for (size_t k = 0; k < 3; ++k)
+        {
+            auto& buf = b.apBuf[k];
+            int& pos = b.apPos[k];
+            for (int done = 0; done < n;)
+            {
+                const int run = juce::jmin (n - done, (int) buf.size() - pos);
+                float* line = buf.data() + pos;
+                float* y = x + done;
+                for (int i = 0; i < run; ++i)
+                {
+                    const float delayed = line[i];
+                    const float v = y[i] + apG * delayed;
+                    line[i] = v;
+                    y[i] = delayed - apG * v;
+                }
+                done += run;
+                pos = pos + run < (int) buf.size() ? pos + run : 0;
+            }
+        }
+        for (int i = 0; i < n; ++i)
+        {
+            const float dd = depth[i], m = mid[i], s = side[i];
+            const float sL = direct * m + s + width * x[i];
+            const float sR = direct * m - s - width * x[i];
+            const float outL = in[0][i] + (1.0f - dd) * dl[i] + dd * sL;
+            const float outR = in[1][i] + (1.0f - dd) * dr[i] + dd * sR;
+            io[0][i] = outL + dd * room * erL[i];
+            io[1][i] = outR + dd * room * erR[i];
+        }
+    }
+    else
+    {
+        // the cut leaves the centre: its mid part fades with depth, the side part stays
+        for (int i = 0; i < n; ++i)
+        {
+            const float dd = depth[i], m = mid[i], s = side[i];
+            const float outL = in[0][i] + (1.0f - dd) * m + s;
+            const float outR = in[1][i] + (1.0f - dd) * m - s;
+            io[0][i] = outL + dd * room * erL[i];
+            io[1][i] = outR + dd * room * erR[i];
+        }
+    }
 }
 
 //==============================================================================
@@ -385,30 +423,30 @@ void Engine::process (float* const* io, int numChannels, const float* const* sc,
     if (nc <= 0 || n <= 0) return;
     n = juce::jmin (n, maxBlock);
 
-    // Keep the dry input (for detectors and solo) and its latency-delayed copy.
+    // The dry input (for detectors, solo and bypass) and its latency-delayed copy. The delay lines run all the time, so
+    // that nothing clicks when something starts to listen; without latency there is nothing to keep.
+    const bool haveSc = sc != nullptr && numSc > 0;
+    const bool linear = config.mode == ProcMode::linearPhase, delayed = config.latency > 0;
     for (int c = 0; c < 2; ++c)
     {
-        const float* src = io[juce::jmin (c, nc - 1)];
-        dry.copyFrom (c, 0, src, n);
-        dryDelayed.copyFrom (c, 0, src, n);
+        dry.copyFrom (c, 0, io[juce::jmin (c, nc - 1)], n);
+        if (! delayed) continue;
+        dryDelayed.copyFrom (c, 0, dry, c, 0, n);
         dryDelay.processChannel (c, dryDelayed.getWritePointer (c), n);
     }
-    dryDelay.advance (n);
-
-    const bool haveSc = sc != nullptr && numSc > 0;
+    if (delayed) dryDelay.advance (n);
     if (haveSc)
     {
         for (int c = 0; c < 2; ++c)
         {
             scDelayed.copyFrom (c, 0, sc[juce::jmin (c, numSc - 1)], n);
-            scDelay.processChannel (c, scDelayed.getWritePointer (c), n);
+            if (delayed) scDelay.processChannel (c, scDelayed.getWritePointer (c), n);
         }
-        scDelay.advance (n);
+        if (delayed) scDelay.advance (n);
     }
+    auto& late = delayed ? dryDelayed : dry;
 
-    const bool linear = config.mode == ProcMode::linearPhase;
-    const float* dryPtr[2] = { linear ? dryDelayed.getReadPointer (0) : dry.getReadPointer (0),
-                               linear ? dryDelayed.getReadPointer (1) : dry.getReadPointer (1) };
+    const float* dryPtr[2] = { (linear ? late : dry).getReadPointer (0), (linear ? late : dry).getReadPointer (1) };
     const float* scPtr[2] = { nullptr, nullptr };
     if (haveSc)
     {
@@ -419,62 +457,20 @@ void Engine::process (float* const* io, int numChannels, const float* const* sc,
     if (linear)
         convolver.process (io, nc, n);
 
-    for (int pos = 0; pos < n; pos += kSubBlock)
+    // One band after the other over the whole block: they are in series, and detectors listen to the dry input.
+    float* both[2] = { io[0], nc > 1 ? io[1] : io[0] };
+    for (int bi = 0; bi < kMaxBands; ++bi)
     {
-        const int k = juce::jmin (kSubBlock, n - pos);
-        float* sub[2] = { io[0] + pos, nc > 1 ? io[1] + pos : io[0] + pos };
-
-        for (int bi = 0; bi < kMaxBands; ++bi)
+        auto& b = bands[(size_t) bi];
+        if (! b.params.used) { b.wasActive = false; continue; }
+        if (nc > 1 && b.params.place == Placement::stereo && isSettled (b))
         {
-            auto& b = bands[(size_t) bi];
-            if (! b.params.used) { b.wasActive = false; continue; }
-
-            if (b.dynamic && ! b.spectral)
-            {
-                const bool useSc = b.params.sidechain && haveSc;
-                const float* src[2] = { (useSc ? scPtr[0] : dryPtr[0]) + pos, (useSc ? scPtr[1] : dryPtr[1]) + pos };
-                runDetector (bi, src, 2, k);
-            }
-            else if (! juce::exactlyEqual (b.dynDb, 0.0f) || b.wasDynamic)
-            {
-                b.dynDb = 0.0f;
-                meters[(size_t) bi].dynDb.store (0.0f, std::memory_order_relaxed);
-            }
+            if (! linear) b.filter.process (both[0], both[1], n);
             b.wasDynamic = b.dynamic;
-
-            if (! b.active) { b.wasActive = false; continue; }
-
-            if (! linear)
-            {
-                if (! b.wasActive) { b.filter.reset(); updateBandDesign (b, false); }
-                else if (b.designDirty || (b.dynamic && std::abs (b.dynDb - b.designedDyn) > 0.05f)) updateBandDesign (b, true);   // 0.05 dB steps, glided
-                applyBandWithDepth (b, bi, sub, k);
-            }
-            else if (b.params.hasDepth())
-            {
-                // linear phase: depth bands are IIR bands (the FIR leaves them out)
-                if (! b.wasActive || ! b.wasIir) { b.filter.reset(); updateBandDesign (b, false); }
-                else if (b.designDirty || (b.dynamic && std::abs (b.dynDb - b.designedDyn) > 0.05f)) updateBandDesign (b, true);
-                applyBandWithDepth (b, bi, sub, k);
-                b.wasIir = true;
-                b.wasActive = true;
-                continue;
-            }
-            else if (b.dynamic && ! b.spectral)
-            {
-                if (std::abs (b.dynDb - b.deltaDyn) > 0.05f || b.designDirty)
-                {
-                    BandParams d = b.params;
-                    d.gain = 0.0f;
-                    b.delta.setDesign (eq::designDigital (makeSpec (d, global.gainScale, b.dynDb), sampleRate), b.wasActive);
-                    b.deltaDyn = b.dynDb;
-                    b.designDirty = false;
-                }
-                applyBand (b, b.delta, sub, k);
-            }
             b.wasIir = false;
-            b.wasActive = true;
+            continue;
         }
+        runBand (bi, both, dryPtr, scPtr, haveSc, n);
     }
 
     if (config.mode == ProcMode::naturalPhase)
@@ -486,7 +482,7 @@ void Engine::process (float* const* io, int numChannels, const float* const* sc,
 
     if (spectral.isPrepared())
     {
-        const float* d[2] = { dryDelayed.getReadPointer (0), dryDelayed.getReadPointer (1) };
+        const float* d[2] = { late.getReadPointer (0), late.getReadPointer (1) };
         const float* s[2] = { scDelayed.getReadPointer (0), scDelayed.getReadPointer (1) };
         spectral.process (io, nc, d, haveSc ? s : nullptr, soloing, n);
     }
@@ -495,37 +491,63 @@ void Engine::process (float* const* io, int numChannels, const float* const* sc,
 
     // Output: gain (+ auto gain), balance (left / right, or mid / side), polarity.
     autoGainSmoothed += 0.2f * (autoGainDb.load (std::memory_order_relaxed) - autoGainSmoothed);
-    const float g = dbToGain (global.outGainDb + (global.autoGain ? autoGainSmoothed : 0.0f)) * (global.phaseInvert ? -1.0f : 1.0f);
+    const float db = global.outGainDb + (global.autoGain ? autoGainSmoothed : 0.0f);
+    if (! juce::exactlyEqual (db, outputDb)) { outputDb = db; outputGain = dbToGain (db); }
+    const float g = outputGain * (global.phaseInvert ? -1.0f : 1.0f);
     gainL.setTarget (g * (global.pan > 0.0f ? 1.0f - global.pan : 1.0f));   // left, or mid
     gainR.setTarget (g * (global.pan < 0.0f ? 1.0f + global.pan : 1.0f));   // right, or side
-    if (nc > 1 && global.panMidSide)
+    float* x = io[0];
+    float* y = nc > 1 ? io[1] : nullptr;
+    const bool midSide = nc > 1 && global.panMidSide;
+    if (gainL.isSmoothing() || gainR.isSmoothing())
     {
         for (int i = 0; i < n; ++i)
         {
-            const float m = 0.5f * (io[0][i] + io[1][i]) * gainL.getNext();
-            const float s = 0.5f * (io[0][i] - io[1][i]) * gainR.getNext();
-            io[0][i] = m + s;
-            io[1][i] = m - s;
+            const float a = gainL.getNext(), b = gainR.getNext();
+            if (midSide)
+            {
+                const float m = 0.5f * (x[i] + y[i]) * a;
+                const float s = 0.5f * (x[i] - y[i]) * b;
+                x[i] = m + s;
+                y[i] = m - s;
+            }
+            else
+            {
+                x[i] *= a;
+                if (y != nullptr) y[i] *= b;
+            }
         }
-    }
-    else if (nc > 1)
-    {
-        for (int i = 0; i < n; ++i) { io[0][i] *= gainL.getNext(); io[1][i] *= gainR.getNext(); }
     }
     else
     {
-        for (int i = 0; i < n; ++i) { io[0][i] *= gainL.getNext(); gainR.getNext(); }
+        const float a = gainL.getCurrent(), b = gainR.getCurrent();
+        if (midSide)
+            for (int i = 0; i < n; ++i)
+            {
+                const float m = 0.5f * (x[i] + y[i]) * a;
+                const float s = 0.5f * (x[i] - y[i]) * b;
+                x[i] = m + s;
+                y[i] = m - s;
+            }
+        else
+        {
+            for (int i = 0; i < n; ++i) x[i] *= a;
+            if (y != nullptr) for (int i = 0; i < n; ++i) y[i] *= b;
+        }
     }
 
     // Soft bypass, latency compensated (the delay line always runs so switching is click-free).
-    for (int c = 0; c < 2; ++c)
-    {
-        bypassBuf.copyFrom (c, 0, dry, c, 0, n);
-        bypassDelay.processChannel (c, bypassBuf.getWritePointer (c), n);
-    }
-    bypassDelay.advance (n);
+    const bool waits = getLatencySamples() > 0;
     bypassMix.setTarget (global.bypass ? 1.0f : 0.0f);
-    if (bypassMix.isSmoothing() || global.bypass)
+    const bool bypassing = bypassMix.isSmoothing() || global.bypass;
+    if (waits || bypassing)
+        for (int c = 0; c < 2; ++c)
+        {
+            bypassBuf.copyFrom (c, 0, dry, c, 0, n);
+            if (waits) bypassDelay.processChannel (c, bypassBuf.getWritePointer (c), n);
+        }
+    if (waits) bypassDelay.advance (n);
+    if (bypassing)
     {
         for (int i = 0; i < n; ++i)
         {
@@ -533,6 +555,75 @@ void Engine::process (float* const* io, int numChannels, const float* const* sc,
             for (int c = 0; c < nc; ++c)
                 io[c][i] += m * (bypassBuf.getSample (c, i) - io[c][i]);
         }
+    }
+}
+
+bool Engine::isSettled (const Band& b) const noexcept
+{
+    const bool detects = b.dynamic && ! b.spectral;
+    if (! b.active || ! b.wasActive || detects || b.params.hasDepth() || (b.wasDynamic && ! b.dynamic) || ! juce::exactlyEqual (b.dynDb, 0.0f)) return false;
+    if (config.mode == ProcMode::linearPhase) return true;   // the FIR does it
+    return ! b.designDirty && ! b.filter.isGliding() && ! (b.depthNow > 0.0f) && juce::exactlyEqual (b.designedDyn, 0.0f);
+}
+
+/** One band over a block: in sub-blocks where something moves, in one go where nothing does. */
+void Engine::runBand (int bi, float* const* io, const float* const* dryPtr, const float* const* scPtr, bool haveSc, int n) noexcept
+{
+    auto& b = bands[(size_t) bi];
+    const bool linear = config.mode == ProcMode::linearPhase;
+    const bool detects = b.dynamic && ! b.spectral, depth = b.params.hasDepth();
+
+    for (int pos = 0; pos < n;)
+    {
+        const int k = isSettled (b) ? n - pos : juce::jmin (kSubBlock, n - pos);
+        float* sub[2] = { io[0] + pos, io[1] + pos };
+
+        if (detects)
+        {
+            const bool useSc = b.params.sidechain && haveSc;
+            const float* src[2] = { (useSc ? scPtr[0] : dryPtr[0]) + pos, (useSc ? scPtr[1] : dryPtr[1]) + pos };
+            runDetector (bi, src, 2, k);
+        }
+        else if (! juce::exactlyEqual (b.dynDb, 0.0f) || b.wasDynamic)
+        {
+            b.dynDb = 0.0f;
+            meters[(size_t) bi].dynDb.store (0.0f, std::memory_order_relaxed);
+        }
+        b.wasDynamic = b.dynamic;
+        pos += k;
+
+        if (! b.active) { b.wasActive = false; continue; }
+
+        if (! linear)
+        {
+            if (! b.wasActive) { b.filter.reset(); updateBandDesign (b, false); }
+            else if (b.designDirty || (b.dynamic && std::abs (b.dynDb - b.designedDyn) > 0.05f)) updateBandDesign (b, true);   // 0.05 dB steps, glided
+            applyBandWithDepth (b, bi, sub, k);
+        }
+        else if (depth)
+        {
+            // linear phase: depth bands are IIR bands (the FIR leaves them out)
+            if (! b.wasActive || ! b.wasIir) { b.filter.reset(); updateBandDesign (b, false); }
+            else if (b.designDirty || (b.dynamic && std::abs (b.dynDb - b.designedDyn) > 0.05f)) updateBandDesign (b, true);
+            applyBandWithDepth (b, bi, sub, k);
+            b.wasIir = true;
+            b.wasActive = true;
+            continue;
+        }
+        else if (detects)
+        {
+            if (std::abs (b.dynDb - b.deltaDyn) > 0.05f || b.designDirty)
+            {
+                BandParams d = b.params;
+                d.gain = 0.0f;
+                b.delta.setDesign (eq::designDigital (makeSpec (d, global.gainScale, b.dynDb), sampleRate), b.wasActive);
+                b.deltaDyn = b.dynDb;
+                b.designDirty = false;
+            }
+            applyBand (b, b.delta, sub, k);
+        }
+        b.wasIir = false;
+        b.wasActive = true;
     }
 }
 
@@ -582,7 +673,7 @@ void Engine::processSolo (float* const* io, int n) noexcept
     for (int c = 0; c < nc; ++c)
     {
         float* d = io[c];
-        juce::FloatVectorOperations::copy (d, (useSc ? scDelayed : dryDelayed).getReadPointer (c), n);
+        juce::FloatVectorOperations::copy (d, (useSc ? scDelayed : config.latency > 0 ? dryDelayed : dry).getReadPointer (c), n);
         if (soloHasA) soloFilterA.process (c, d, n);
         if (soloHasB) soloFilterB.process (c, d, n);
     }
@@ -605,9 +696,12 @@ void Engine::applyCharacter (float* const* io, int n) noexcept
     {
         float* x = io[c];
         for (int i = 0; i < n; ++i)
-            x[i] = (std::tanh (d * (x[i] + bias)) - tb) * norm;
-        if (warm)
-            for (int i = 0; i < n; ++i) x[i] = dcBlocker.processSample (c, x[i]);
+            x[i] = (quickTanh (d * (x[i] + bias)) - tb) * norm;
+    }
+    if (warm)
+    {
+        if (nc > 1) dcBlocker.process (io[0], io[1], n);
+        else        dcBlocker.process (io[0], n, 0);
     }
 }
 

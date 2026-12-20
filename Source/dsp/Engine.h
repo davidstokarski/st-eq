@@ -20,7 +20,7 @@ struct PhaseConfig
     int firLength = 0;        // linear phase: FIR taps; natural phase: correction FIR length (2 * delay)
     int firDelay = 0;         // centre of the FIR (samples)
     int fftSize = 0;          // design FFT size used by the worker
-    int partition = 0;        // convolver partition (adds this much latency)
+    int partition = 0;        // convolver partition (no latency of its own)
     int latency = 0;
 
     static PhaseConfig make (ProcMode, int resolution, double sampleRate);
@@ -67,8 +67,10 @@ public:
     double getSampleRate() const noexcept { return sampleRate; }
     st::dsp::PartitionedConvolver& getConvolver() noexcept { return convolver; }
 
-    /** Audio thread, per block (cheap when nothing changed). */
+    /** Audio thread, per block (cheap when nothing changed). A band that isn't used, and wasn't, needs no call. */
     void setBand (int band, const BandParams&) noexcept;
+    bool isBandUsed (int band) const noexcept { return bands[(size_t) band].params.used; }
+    float getGainScale() const noexcept { return global.gainScale; }
     void setGlobal (const GlobalSettings&) noexcept;
     /** Audio thread. band < 0 = off. trigger = hear the dynamics trigger signal instead of the band. */
     void setSolo (int band, bool trigger) noexcept { soloBand = band; soloTrigger = trigger; }
@@ -133,9 +135,13 @@ private:
     st::dsp::DelayLine bypassDelay;
     juce::AudioBuffer<float> bypassBuf;
     float autoGainSmoothed = 0.0f;
+    float outputDb = 0.0f, outputGain = 1.0f;       // the last dB value turned into a gain
 
     void updateBandDesign (Band&, bool glide) noexcept;
     void updateDetector (Band&) noexcept;
+    /** At rest: nothing to detect, the design is in place and has been glided to. */
+    bool isSettled (const Band&) const noexcept;
+    void runBand (int b, float* const* io, const float* const* dryPtr, const float* const* scPtr, bool haveSc, int n) noexcept;
     void runDetector (int b, const float* const* src, int numSrc, int n) noexcept;
     void applyBand (Band&, st::dsp::EqCascade&, float* const* io, int n) noexcept;
     /** Runs the band, with its depth when it has one (or is fading it out). */

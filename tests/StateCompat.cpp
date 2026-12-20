@@ -273,7 +273,10 @@ void testStates (const Released& rel)
             load (p, blob);
             expectValues (p, rel, s, name + " loads with the old values");
             st::pumpMessages (0.02);   // stateRestored, the latency change
-            check (p.getLatencySamples() == rel.latency.at (s), name + " latency " + juce::String (p.getLatencySamples()) + ", was " + juce::String (rel.latency.at (s)));
+            // the released versions' convolver came one partition later; the host makes up for what the plug-in reports
+            const int saved = p.getEngine().getPhaseConfig().partition;
+            check (p.getLatencySamples() + saved == rel.latency.at (s), name + " latency " + juce::String (p.getLatencySamples()) + " + " + juce::String (saved)
+                                                                            + ", was " + juce::String (rel.latency.at (s)));
 
             // plain values against the session file itself
             {
@@ -490,12 +493,16 @@ void testSound()
         check (now.size() * sizeof (float) == ref.getSize(), juce::String (s) + " reference length");
         if (now.size() * sizeof (float) != ref.getSize()) continue;
 
+        // the released versions' convolver came one partition later, so the same sound is that much further on in their recording
+        const auto saved = (size_t) p.getEngine().getPhaseConfig().partition, half = now.size() / 2;
         double peak = 0.0, diff = 0.0;
-        for (size_t i = 0; i < now.size(); ++i)
-        {
-            peak = juce::jmax (peak, (double) std::abs (old[i]));
-            diff = juce::jmax (diff, (double) std::abs (now[i] - old[i]));
-        }
+        for (size_t c = 0; c < 2; ++c)
+            for (size_t i = 0; i + saved < half; ++i)
+            {
+                const float was = old[c * half + i + saved];
+                peak = juce::jmax (peak, (double) std::abs (was));
+                diff = juce::jmax (diff, (double) std::abs (now[c * half + i] - was));
+            }
         // the same CPU gives the same bits; another one (SIMD width, libm) may round differently
         const double db = 20.0 * std::log10 (juce::jmax (1.0e-12, diff / juce::jmax (1.0e-9, peak)));
         std::cout << "    " << s << ": largest difference " << diff << " at peak " << peak << " (" << juce::String (db, 1) << " dB)\n";

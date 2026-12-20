@@ -167,11 +167,15 @@ void StEqProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
     g.bypass = refs.bypass.getBool();
     g.panMidSide = refs.panMode.getInt() == 1;
 
+    bool readBands = true;
     for (int start = 0; start < total; start += kChunk)
     {
         const int n = juce::jmin (kChunk, total - start);
-        for (int b = 0; b < kMaxBands; ++b)
-            engine.setBand (b, refs.readBand (b));
+        if (readBands)
+            for (int b = 0; b < kMaxBands; ++b)
+                if (refs.bands[(size_t) b].used.getBool() || engine.isBandUsed (b))
+                    engine.setBand (b, refs.readBand (b));
+        readBands = ! juce::exactlyEqual (g.gainScale, engine.getGainScale());   // bands take the scale with the next call
         engine.setGlobal (g);
         engine.setSolo (soloBand.load (std::memory_order_relaxed), soloTrigger.load (std::memory_order_relaxed));
 

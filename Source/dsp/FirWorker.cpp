@@ -208,8 +208,9 @@ void FirWorker::writeMatrix (bool natural)
     }
 
     using Routing = st::dsp::PartitionedConvolver::Routing;
-    const Routing routing = hasMS ? Routing::matrix : (hasLR ? Routing::diagonal : Routing::mono);
-    const int count = routing == Routing::mono ? 1 : (routing == Routing::diagonal ? 2 : 4);
+    const bool onlyMS = hasMS && ! hasLR && engine.getConvolver().getNumChannels() > 1;
+    const Routing routing = onlyMS ? Routing::midSide : (hasMS ? Routing::matrix : (hasLR ? Routing::diagonal : Routing::mono));
+    const int count = routing == Routing::mono ? 1 : (routing == Routing::matrix ? 4 : 2);
     const int N = config.fftSize, L = config.firLength, D = config.firDelay;
 
     const auto& gs = groups[0]; const auto& gl = groups[1]; const auto& gr = groups[2];
@@ -224,6 +225,7 @@ void FirWorker::writeMatrix (bool natural)
             const auto K = (size_t) k;
             if (routing == Routing::mono)          v = gs[K];
             else if (routing == Routing::diagonal) v = gs[K] * (e == 0 ? gl[K] : gr[K]);
+            else if (routing == Routing::midSide)  v = gs[K] * (e == 0 ? gm[K] : gS[K]);
             else
             {
                 const Cpx sum = 0.5f * (gm[K] + gS[K]), diff = 0.5f * (gm[K] - gS[K]);
