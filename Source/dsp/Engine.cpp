@@ -105,7 +105,10 @@ bool Engine::needsModeChange (ProcMode mode, int resolution, bool spectralOn) co
 void Engine::setMode (ProcMode mode, int resolution, bool spectralOn)
 {
     config = PhaseConfig::make (mode, resolution, sampleRate);
-    if (spectralOn) spectral.prepare (sampleRate, SpectralDynamics::fftOrderFor (resolution, sampleRate), numCh);
+    // Earlier versions had the convolver add its partition of latency. The spectral frames start that much sooner,
+    // so they still fall on the same stretches of the music and saved sessions sound as they did.
+    const int lostLatency = mode == ProcMode::zeroLatency ? 0 : config.partition;
+    if (spectralOn) spectral.prepare (sampleRate, SpectralDynamics::fftOrderFor (resolution, sampleRate), numCh, lostLatency);
     else            spectral.release();
 
     if (mode != ProcMode::zeroLatency)

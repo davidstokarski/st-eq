@@ -44,8 +44,9 @@ int SpectralDynamics::fftOrderFor (int resolution, double sr) noexcept
     return juce::jmin (o, 14);
 }
 
-void SpectralDynamics::prepare (double sr, int fftOrder, int channels)
+void SpectralDynamics::prepare (double sr, int fftOrder, int channels, int phase)
 {
+    framePhase = phase;
     sampleRate = sr > 0.0 ? sr : 48000.0;
     order = fftOrder;
     numCh = juce::jlimit (1, 2, channels);
@@ -97,7 +98,7 @@ void SpectralDynamics::prepare (double sr, int fftOrder, int channels)
 void SpectralDynamics::reset() noexcept
 {
     if (! stft.isPrepared()) return;
-    stft.reset();
+    stft.reset (framePhase);
     for (auto& b : bands)
     {
         std::fill (b.env.begin(), b.env.end(), -100.0f);

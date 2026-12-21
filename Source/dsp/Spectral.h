@@ -29,8 +29,8 @@ public:
     /** FFT order for a linear-phase resolution index at a sample rate. */
     static int fftOrderFor (int resolution, double sampleRate) noexcept;
 
-    /** Message thread (allocates). */
-    void prepare (double sampleRate, int fftOrder, int numChannels);
+    /** Message thread (allocates). framePhase: see StftProcessor::reset (kept for every later reset). */
+    void prepare (double sampleRate, int fftOrder, int numChannels, int framePhase = 0);
     void release() { stft.release(); order = 0; }
     void reset() noexcept;
     bool isPrepared() const noexcept { return stft.isPrepared(); }
@@ -63,7 +63,7 @@ private:
 
     st::dsp::StftProcessor stft;
     double sampleRate = 48000.0;
-    int order = 0, numCh = 2, bins = 0;
+    int order = 0, numCh = 2, bins = 0, framePhase = 0;
     float avgCoeff = 0.01f, binWidth = 23.4375f;
     std::array<Band, kMaxBands> bands;
     std::vector<float> binHz, binLog2Hz, binLogFrac;
