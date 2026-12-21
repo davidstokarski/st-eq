@@ -2,6 +2,7 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include <st_shell/testing/st_gestures.h>
+#include <st_shell/testing/st_test_app.h>
 #if JUCE_MAC
  #include <AudioToolbox/AudioToolbox.h>
  #pragma clang diagnostic ignored "-Wnullable-to-nonnull-conversion"   // AudioToolbox C API in tests
@@ -11,6 +12,10 @@ using namespace steq;
 
 namespace
 {
+/** Paint times are wall-clock limits for a real computer. GitHub's shared machines have no GPU and busy neighbours, so
+    there the limit only catches something badly wrong. */
+double paintTimeSlack() { return juce::SystemStats::getEnvironmentVariable ("CI", {}).isNotEmpty() ? 3.0 : 1.0; }
+
 int failures = 0, checks = 0;
 void check (bool ok, const juce::String& what)
 {
@@ -1405,7 +1410,7 @@ static void testDisplay3D (StEqProcessor& p)
         for (int i = 0; i < frames; ++i) { juce::Graphics g (im); g.addTransform (juce::AffineTransform::scale (2.0f)); d.paintEntireComponent (g, true); }
         const double ms = (juce::Time::getMillisecondCounterHiRes() - t0) / frames;
         std::cout << "   3D view with waterfall: " << juce::String (ms, 2) << " ms\n";
-        check (ms < 12.0, "3D view with the analyser waterfall paints within a frame (" + juce::String (ms, 2) + " ms)");
+        check (ms < 12.0 * paintTimeSlack(), "3D view with the analyser waterfall paints within a frame (" + juce::String (ms, 2) + " ms)");
 
         // the stored picture of floor, walls and grid looks like the drawn one (first frame after a camera move)
         const float yaw = d.getCameraYaw(), pitch = d.getCameraPitch();
@@ -1446,7 +1451,7 @@ static void testDisplay3D (StEqProcessor& p)
         for (int i = 0; i < frames; ++i) { juce::Graphics g (im); g.addTransform (juce::AffineTransform::scale (2.0f)); d.paintEntireComponent (g, true); }
         const double ms = (juce::Time::getMillisecondCounterHiRes() - t0) / frames;
         std::cout << "   Top view with waterfall: " << juce::String (ms, 2) << " ms\n";
-        check (ms < 12.0, "Top view with the analyser waterfall paints within a frame (" + juce::String (ms, 2) + " ms)");
+        check (ms < 12.0 * paintTimeSlack(), "Top view with the analyser waterfall paints within a frame (" + juce::String (ms, 2) + " ms)");
         d.setView (View::threeD);
     }
 
@@ -1997,7 +2002,7 @@ static int runTests()
             timeOne (e->getDisplay(), "display");
             if (auto* bp = e->getBandPanel()) timeOne (*bp, "band panel");
         }
-        check (ms < 16.0, "full repaint fits a 60 fps frame");
+        check (ms < 16.0 * paintTimeSlack(), "full repaint fits a 60 fps frame");
         if (auto* e = dynamic_cast<StEqEditor*> (ed.get()))
         {
             // the same while music plays: analyser, its threads and the glass over it
@@ -2014,7 +2019,7 @@ static int runTests()
             for (int i = 0; i < frames; ++i) frame();
             const double live = (juce::Time::getMillisecondCounterHiRes() - t2) / frames;
             std::cout << "   with the analyser running: " << juce::String (live, 2) << " ms\n";
-            check (live < 16.0, "full repaint with the analyser running fits a 60 fps frame");
+            check (live < 16.0 * paintTimeSlack(), "full repaint with the analyser running fits a 60 fps frame");
         }
     }
 
@@ -2360,7 +2365,7 @@ int main (int argc, char** argv)
     {
         snapshotDir = juce::File (args[args.indexOf ("--snapshot") + 1]);
         juce::JUCEApplicationBase::createInstance = &createSnapshotApp;
-        return juce::JUCEApplicationBase::main (argc, (const char**) argv);
+        return st::runTestApp (argc, argv);
     }
     return runTests();
 }
