@@ -113,7 +113,7 @@ private:
     struct Tap { int delay; float gl, gr; };
     std::array<Tap, 6> roomTaps {};
     int roomMask = 0;
-    float roomLpCoeff = 0.5f, depthStep = 0.001f;
+    float roomLpCoeff = 0.5f, depthStep = 0.001f, avgCoeff32 = 0.0f;
 
     std::array<Band, kMaxBands> bands;
     GlobalSettings global;

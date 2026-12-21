@@ -14,7 +14,7 @@ namespace steq
 class FirWorker : private juce::Thread
 {
 public:
-    FirWorker (const ParamRefs&, Engine&);
+    FirWorker (const ParamRefs&, Engine&, st::params::ChangeWatcher&);
     ~FirWorker() override;
 
     /** Message thread: (re)configures from the engine's current PhaseConfig and starts the thread. */
@@ -27,6 +27,7 @@ public:
 private:
     const ParamRefs& refs;
     Engine& engine;
+    st::params::ChangeWatcher& watcher;
     PhaseConfig config;
 
     std::array<BandParams, kMaxBands> current {}, cachedFor {};
@@ -35,14 +36,15 @@ private:
     std::array<BandParams, kMaxBands> lastSnapshot {};
     float lastScale = -1.0e9f;
     bool lastValid = false;
+    uint32_t seenVersion = 0;
 
     int numBins = 0;
     std::vector<std::vector<float>> mags;                          // linear: per band |H| per bin
     std::vector<std::vector<std::complex<float>>> ratios;          // natural: per band Ha/Hd per bin
     std::array<std::vector<std::complex<float>>, 5> groups;        // st, L, R, M, S
     std::array<std::vector<float>, 4> irs;
-    std::vector<float> work, window;
-    std::unique_ptr<juce::dsp::FFT> fft;
+    std::vector<float> workRe, workIm, workTime, window;
+    std::unique_ptr<st::dsp::RealFft> fft;
 
     void run() override;
     bool update (bool force);

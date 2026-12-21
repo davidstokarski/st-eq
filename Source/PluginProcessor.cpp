@@ -6,7 +6,7 @@ using namespace steq;
 
 namespace
 {
-    constexpr int kChunk = 64;   // parameter update granularity
+    constexpr int kChunk = 256;   // processing chunk size (dynamic bands slice internally to 32)
 }
 
 StEqProcessor::StEqProcessor()
@@ -14,7 +14,7 @@ StEqProcessor::StEqProcessor()
                                       .withOutput ("Output", juce::AudioChannelSet::stereo(), true)
                                       .withInput ("Sidechain", juce::AudioChannelSet::stereo(), false),
                      createParameterLayout()),
-      worker (refs, engine)
+      worker (refs, engine, watcher)
 {
     refs.bind (apvts);
     registerFactoryPresets (presets);
@@ -98,8 +98,9 @@ void StEqProcessor::prepareToPlay (double sampleRate, int)
 
     worker.stop();
     engine.prepare (sampleRate, kChunk, currentChannels, (ProcMode) juce::jlimit (0, 2, refs.mode.getInt()), refs.resolution.getInt(), anySpectralBand());
+    watcher.mark();
     worker.start();
-    prepared = true;
+    prepared.store (true, std::memory_order_release);
     setLatencySamples (engine.getLatencySamples());
 }
 
@@ -110,7 +111,7 @@ void StEqProcessor::releaseResources()
 
 void StEqProcessor::applyModeChange()
 {
-    if (! prepared) return;
+    if (! prepared.load (std::memory_order_acquire)) return;
     const auto mode = (ProcMode) juce::jlimit (0, 2, refs.mode.getInt());
     const int res = juce::jlimit (0, 4, refs.resolution.getInt());
     const bool spectral = anySpectralBand();
@@ -123,6 +124,7 @@ void StEqProcessor::applyModeChange()
     suspendProcessing (true);
     engine.setMode (mode, res, spectral);
     engine.reset();
+    watcher.mark();
     suspendProcessing (false);
     worker.start();
     setLatencySamples (engine.getLatencySamples());
@@ -137,10 +139,12 @@ void StEqProcessor::refreshFirNow()
 //==============================================================================
 void StEqProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
 {
-    juce::ScopedNoDenormals noDenormals;
+    st::dsp::FastNoDenormals noDenormals;
+    if (! prepared.load (std::memory_order_acquire)) return;
 
     auto main = getBusBuffer (buffer, false, 0);
     const int total = buffer.getNumSamples();
+    if (total <= 0) return;
     const int numIn = getMainBusNumInputChannels();
     for (int c = numIn; c < main.getNumChannels(); ++c)
         main.clear (c, 0, total);
@@ -148,37 +152,52 @@ void StEqProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
     const int channels = juce::jmin (2, main.getNumChannels());
     if (channels == 0) return;
 
+    auto sanitize = [] (float* p, int n) noexcept
+    {
+        st::dsp::Float4 acc = st::dsp::four (0.0f);
+        int i = 0;
+        for (; i + 4 <= n; i += 4) acc += st::dsp::load4 (p + i);
+        float sum = st::dsp::lane (acc, 0) + st::dsp::lane (acc, 1) + st::dsp::lane (acc, 2) + st::dsp::lane (acc, 3);
+        for (; i < n; ++i) sum += p[i];
+        if (! std::isfinite (sum))
+            for (int k = 0; k < n; ++k)
+                if (! std::isfinite (p[k])) p[k] = 0.0f;
+    };
+    for (int c = 0; c < channels; ++c) sanitize (main.getWritePointer (c), total);
+
     juce::AudioBuffer<float> sc;
     const bool scOn = hasSidechain();
     if (scOn) sc = getBusBuffer (buffer, true, 1);
-    const int scChannels = scOn ? juce::jmin (2, sc.getNumChannels()) : 0;
+    const int scChannels = (scOn && sc.getNumSamples() >= total) ? juce::jmin (2, sc.getNumChannels()) : 0;
+    for (int c = 0; c < scChannels; ++c) sanitize (sc.getWritePointer (c), total);
 
     inputMeter.push (main, total);
     preAnalyzer.push (main, total);
     if (scChannels > 0) scAnalyzer.push (sc, total);
 
-    GlobalSettings g;
-    g.outGainDb = refs.outGain.get();
-    g.pan = refs.outPan.get() * 0.01f;
-    g.autoGain = refs.autoGain.getBool();
-    g.gainScale = refs.readGainScale();
-    g.phaseInvert = refs.phaseInv.getBool();
-    g.character = (Character) juce::jlimit (0, 2, refs.character.getInt());
-    g.bypass = refs.bypass.getBool();
-    g.panMidSide = refs.panMode.getInt() == 1;
+    if (watcher.take())
+    {
+        GlobalSettings g;
+        g.outGainDb = refs.outGain.get();
+        g.pan = refs.outPan.get() * 0.01f;
+        g.autoGain = refs.autoGain.getBool();
+        g.gainScale = refs.readGainScale();
+        g.phaseInvert = refs.phaseInv.getBool();
+        g.character = (Character) juce::jlimit (0, 2, refs.character.getInt());
+        g.bypass = refs.bypass.getBool();
+        g.panMidSide = refs.panMode.getInt() == 1;
 
-    bool readBands = true;
+        const bool scaleChanged = ! juce::exactlyEqual (g.gainScale, engine.getGainScale());
+        engine.setGlobal (g);
+        for (int b = 0; b < kMaxBands; ++b)
+            if (refs.bands[(size_t) b].used.getBool() || engine.isBandUsed (b) || scaleChanged)
+                engine.setBand (b, refs.readBand (b));
+    }
+    engine.setSolo (soloBand.load (std::memory_order_relaxed), soloTrigger.load (std::memory_order_relaxed));
+
     for (int start = 0; start < total; start += kChunk)
     {
         const int n = juce::jmin (kChunk, total - start);
-        if (readBands)
-            for (int b = 0; b < kMaxBands; ++b)
-                if (refs.bands[(size_t) b].used.getBool() || engine.isBandUsed (b))
-                    engine.setBand (b, refs.readBand (b));
-        readBands = ! juce::exactlyEqual (g.gainScale, engine.getGainScale());   // bands take the scale with the next call
-        engine.setGlobal (g);
-        engine.setSolo (soloBand.load (std::memory_order_relaxed), soloTrigger.load (std::memory_order_relaxed));
-
         float* io[2] = { main.getWritePointer (0, start), channels > 1 ? main.getWritePointer (1, start) : nullptr };
         const float* scp[2] = { scChannels > 0 ? sc.getReadPointer (0, start) : nullptr,
                                 scChannels > 1 ? sc.getReadPointer (1, start) : nullptr };

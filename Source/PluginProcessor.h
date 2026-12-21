@@ -61,8 +61,9 @@ public:
 
 private:
     steq::Engine engine;
+    st::params::ChangeWatcher watcher { apvts };
     steq::FirWorker worker;
-    bool prepared = false;
+    std::atomic<bool> prepared { false };
     double currentRate = 48000.0;
     int currentChannels = 2;
 

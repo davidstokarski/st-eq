@@ -5,7 +5,8 @@ namespace steq
 
 using Cpx = std::complex<float>;
 
-FirWorker::FirWorker (const ParamRefs& r, Engine& e) : juce::Thread ("ST EQ FIR"), refs (r), engine (e) {}
+FirWorker::FirWorker (const ParamRefs& r, Engine& e, st::params::ChangeWatcher& w)
+    : juce::Thread ("ST EQ FIR"), refs (r), engine (e), watcher (w) {}
 
 FirWorker::~FirWorker() { stop(); }
 
@@ -29,18 +30,22 @@ void FirWorker::start()
     if (config.mode != ProcMode::zeroLatency)
     {
         numBins = config.fftSize / 2 + 1;
-        fft = std::make_unique<juce::dsp::FFT> (juce::roundToInt (std::log2 ((double) config.fftSize)));
-        work.assign ((size_t) (2 * config.fftSize), 0.0f);
+        fft = std::make_unique<st::dsp::RealFft> (juce::roundToInt (std::log2 ((double) config.fftSize)));
+        workRe.assign ((size_t) (config.fftSize / 2), 0.0f);
+        workIm.assign ((size_t) (config.fftSize / 2), 0.0f);
+        workTime.assign ((size_t) config.fftSize, 0.0f);
         for (auto& g : groups) g.assign ((size_t) numBins, Cpx {});
         for (auto& ir : irs) ir.assign ((size_t) config.firLength, 0.0f);
 
-        // Window exactly symmetric about the FIR centre D (keeps linear phase exact).
+        // Window exactly symmetric about the FIR centre D (keeps linear phase exact),
+        // with the unscaled inverse-FFT factor folded in.
         window.resize ((size_t) config.firLength);
         const bool blackman = config.mode == ProcMode::linearPhase;
+        const double invScale = (double) fft->inverseScale();
         for (int n = 0; n < config.firLength; ++n)
         {
             const double x = juce::MathConstants<double>::pi * (double) (n - config.firDelay) / (double) config.firDelay;
-            window[(size_t) n] = (float) (blackman ? 0.42 + 0.5 * std::cos (x) + 0.08 * std::cos (2.0 * x) : 0.5 + 0.5 * std::cos (x));
+            window[(size_t) n] = (float) ((blackman ? 0.42 + 0.5 * std::cos (x) + 0.08 * std::cos (2.0 * x) : 0.5 + 0.5 * std::cos (x)) * invScale);
         }
 
         if (config.mode == ProcMode::linearPhase)
@@ -49,12 +54,15 @@ void FirWorker::start()
             ratios.assign ((size_t) kMaxBands, std::vector<Cpx> ((size_t) numBins, Cpx (1.0f, 0.0f)));
     }
 
+    seenVersion = watcher.generation();
     update (true);
-    startThread (juce::Thread::Priority::low);
+    watcher.setWakeThread (this);
+    startThread (juce::Thread::Priority::normal);
 }
 
 void FirWorker::stop()
 {
+    watcher.setWakeThread (nullptr);
     stopThread (2000);
 }
 
@@ -62,8 +70,14 @@ void FirWorker::run()
 {
     while (! threadShouldExit())
     {
-        update (false);
-        wait (12);
+        const uint32_t v = watcher.generation();
+        if (v != seenVersion)
+        {
+            seenVersion = v;
+            update (false);
+            continue;
+        }
+        wait (200);
     }
 }
 
@@ -131,8 +145,31 @@ void FirWorker::computeLinear (float scale)
 
         const auto a = st::dsp::eq::designAnalog (makeSpec (p, scale));
         auto& m = mags[(size_t) b];
+        const double wStep = juce::MathConstants<double>::twoPi * fs / (double) N;
+        const double g2 = a.gain * a.gain;
+        const int ns = a.numSections;
         for (int k = 0; k < numBins; ++k)
-            m[(size_t) k] = (float) a.magnitude (juce::jmax (0.5, (double) k * fs / N));
+        {
+            const double w = k == 0 ? juce::MathConstants<double>::twoPi * 0.5 : (double) k * wStep;
+            const double w2 = w * w;
+            double mag2 = g2;
+            for (int si = 0; si < ns; ++si)
+            {
+                const auto& s = a.sections[(size_t) si];
+                if (s.firstOrder)
+                {
+                    const double ni = s.n1 * w;
+                    mag2 *= (s.n0 * s.n0 + ni * ni) / (s.d0 * s.d0 + w2);
+                }
+                else
+                {
+                    const double nr = s.n0 - s.n2 * w2, ni = s.n1 * w;
+                    const double dr = s.d0 - w2,        di = s.d1 * w;
+                    mag2 *= (nr * nr + ni * ni) / (dr * dr + di * di);
+                }
+            }
+            m[(size_t) k] = (float) std::sqrt (mag2);
+        }
         cachedFor[(size_t) b] = p;
         cacheValid[(size_t) b] = true;
         if (isThreadRunning() && threadShouldExit()) return;
@@ -181,6 +218,7 @@ void FirWorker::computeNatural (float scale)
         }
         cachedFor[(size_t) b] = p;
         cacheValid[(size_t) b] = true;
+        if (isThreadRunning() && threadShouldExit()) return;
     }
     cachedScale = scale;
 
@@ -202,7 +240,7 @@ void FirWorker::writeMatrix (bool natural)
     for (int b = 0; b < kMaxBands; ++b)
     {
         const auto& p = current[(size_t) b];
-        if (! p.isActive()) continue;
+        if (! p.isActive() || (! natural && p.hasDepth())) continue;
         hasLR |= p.place == Placement::left || p.place == Placement::right;
         hasMS |= p.place == Placement::mid || p.place == Placement::side;
     }
@@ -216,9 +254,11 @@ void FirWorker::writeMatrix (bool natural)
     const auto& gs = groups[0]; const auto& gl = groups[1]; const auto& gr = groups[2];
     const auto& gm = groups[3]; const auto& gS = groups[4];
 
+    const bool quarterDelay = natural && (4 * D == N);
     for (int e = 0; e < count; ++e)
     {
-        // element spectrum
+        // element spectrum (packed split-complex: re[0] = DC, im[0] = Nyquist)
+        const int halfN = N / 2;
         for (int k = 0; k < numBins; ++k)
         {
             Cpx v;
@@ -238,25 +278,39 @@ void FirWorker::writeMatrix (bool natural)
                 }
             }
 
-            if (natural)   // put the FIR centre at D
+            if (quarterDelay)
+            {
+                switch (k & 3)
+                {
+                    case 1:  v = Cpx (v.imag(), -v.real()); break;
+                    case 2:  v = Cpx (-v.real(), -v.imag()); break;
+                    case 3:  v = Cpx (-v.imag(), v.real()); break;
+                    default: break;
+                }
+            }
+            else if (natural)   // put the FIR centre at D
                 v *= std::polar (1.0f, (float) (-juce::MathConstants<double>::twoPi * k * D / N));
 
-            work[(size_t) (2 * k)] = v.real();
-            work[(size_t) (2 * k + 1)] = v.imag();
+            if (k == 0)          workRe[0] = v.real();
+            else if (k == halfN) workIm[0] = v.real();
+            else                 { workRe[K] = v.real(); workIm[K] = v.imag(); }
         }
-        for (int k = 1; k < N / 2; ++k)
-        {
-            work[(size_t) (2 * (N - k))] = work[(size_t) (2 * k)];
-            work[(size_t) (2 * (N - k) + 1)] = -work[(size_t) (2 * k + 1)];
-        }
-        fft->performRealOnlyInverseTransform (work.data());
+        fft->inverseUnscaled (workRe.data(), workIm.data(), workTime.data());
 
         auto& ir = irs[(size_t) e];
-        for (int n = 0; n < L; ++n)
+        if (natural)
         {
-            // linear: zero-phase response rotated so its centre sits at D; natural: already delayed by D
-            const int src = natural ? n : (n - D + N) % N;
-            ir[(size_t) n] = work[(size_t) src] * window[(size_t) n];
+            for (int n = 0; n < L; ++n)
+                ir[(size_t) n] = workTime[(size_t) n] * window[(size_t) n];
+        }
+        else
+        {
+            // linear: zero-phase response rotated so its centre sits at D
+            const int first = juce::jmin (L, D);
+            for (int n = 0; n < first; ++n)
+                ir[(size_t) n] = workTime[(size_t) (n - D + N)] * window[(size_t) n];
+            for (int n = first; n < L; ++n)
+                ir[(size_t) n] = workTime[(size_t) (n - D)] * window[(size_t) n];
         }
     }
 

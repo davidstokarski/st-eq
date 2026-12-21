@@ -42,7 +42,7 @@ public:
     /** dry / sc: two latency-aligned detector channels each (sc may be null). bypassGains keeps detecting but
         leaves the audio untouched (solo). */
     void process (float* const* io, int numChannels, const float* const* dry, const float* const* sc,
-                  bool bypassGains, int numSamples) noexcept;
+                  bool bypassGains, int numSamples, bool dryMatchesMain = false) noexcept;
 
     /** UI feeds. amount: 0..1 of the band's dynamic range applied around each grid frequency. */
     std::array<BandMeter, kMaxBands> meters;
@@ -53,18 +53,22 @@ private:
     {
         BandParams params;
         float scale = 1.0f;
-        bool on = false, dirty = true, wasOn = false;
-        std::vector<float> delta, offset, coef, env;   // per bin: dB delta at full range, detector offset (tilt), smoothing coef, envelope (dB)
+        bool on = false, curveDirty = true, detectorDirty = true, timingDirty = true, wasOn = false;
+        std::vector<float> delta, absDelta, offset, env;   // per bin: dB delta at full range, |delta|, detector offset (tilt), envelope (dB)
+        std::vector<float> coefF, omcF, fwdPF, bwdPF;      // 4-bin float32 SIMD smoothing recurrence coefficients (computed in double)
         int k0 = 0, k1 = -1;                          // bins with a dynamic delta
         int t0 = 0, t1 = -1;                          // free trigger bins
-        float avgDb = -60.0f, att = 0.5f, rel = 0.05f, maxDelta = 0.0f;
+        float avgDb = -60.0f, att = 0.5f, rel = 0.05f, maxDelta = 0.0f, absDeltaSum = 0.0f;
     };
 
     st::dsp::StftProcessor stft;
     double sampleRate = 48000.0;
     int order = 0, numCh = 2, bins = 0;
+    float avgCoeff = 0.01f, binWidth = 23.4375f;
     std::array<Band, kMaxBands> bands;
-    std::vector<float> binHz;
+    std::vector<float> binHz, binLog2Hz, binLogFrac;
+    std::vector<int> binLogIdx;
+    std::vector<double> designFreqs;
     std::array<std::vector<float>, 10> power;      // [source * 5 + placement]
     std::array<bool, 10> powerReady {};
     std::array<std::vector<float>, 5> gainDb;      // per placement
