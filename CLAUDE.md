@@ -53,8 +53,11 @@ Plugin-specific notes:
   closes or the window does. Island colours are `ink` in BandIsland.cpp, not the warm theme text.
 - Frequency scale: range and Q at rest and while Q, gain or dynamics change; fine for small moves; spectrum while
   sweeping; notes as a toggle (uiState `piano`, shared with the display's keyboard). The display reports its own drags
-  and scrolls through `onBandEdited`. Settings menu > Frequency Scale pins a view (`eqScaleView`) and switches settling
-  onto peaks (`eqScaleSettle`); both are per-user settings, not part of the session.
+  and scrolls through `onBandEdited`. Settings menu > Frequency Scale pins a view (`eqScaleView`), switches settling
+  onto peaks (`eqScaleSettle`) and picks which way dragging the ruler and scrolling on it move the frequency
+  (`eqScaleReversed`; standard: drag left / scroll up = higher); all are per-user settings, not part of the session.
+  The direction is read as each drag or scroll starts (`FrequencyScale::getDirection`), so a change in one ST EQ applies
+  to every open one at once, in other processes too (test: "drag / scroll direction").
 - Saved sessions are a promise: `tests/StateCompat.cpp` (`--state-compat`, also in the full run) loads states, presets and
   reference audio captured from the released 0.1.0 / 0.1.1 binaries (`tests/fixtures/`, see its README). New parameters
   go at the end with `ParameterID { id, 2 }` and a default that leaves the sound alone; the editor must not write

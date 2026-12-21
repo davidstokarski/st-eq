@@ -44,6 +44,12 @@ StEqEditor::StEqEditor (StEqProcessor& p)
         {
             if (safe != nullptr) safe->display.setPiano (! safe->display.isPiano());
         });
+        // which way drag and scroll move the frequency (every ST EQ follows at once)
+        scale.addSeparator();
+        using Direction = st::FrequencyScale::Direction;
+        const auto direction = scaleDirection();
+        scale.addItem ("Drag Left / Scroll Up for Higher", true, direction == Direction::standard, [] { setScaleDirection (Direction::standard); });
+        scale.addItem ("Drag Right / Scroll Down for Higher", true, direction == Direction::reversed, [] { setScaleDirection (Direction::reversed); });
         m.addSubMenu ("Frequency Scale", scale);
     };
 
@@ -111,6 +117,17 @@ StEqEditor::~StEqEditor()
 
 int StEqEditor::scaleView() { return juce::jlimit (0, 3, st::userSettings::getInt (scaleViewKey, 0)); }
 
+st::FrequencyScale::Direction StEqEditor::scaleDirection()
+{
+    // read from the shared settings file each time: ST EQs in other processes (sandboxed hosts) may have changed it
+    return st::userSettings::getBool (reversedKey, false) ? st::FrequencyScale::Direction::reversed : st::FrequencyScale::Direction::standard;
+}
+
+void StEqEditor::setScaleDirection (st::FrequencyScale::Direction d)
+{
+    st::userSettings::setBool (reversedKey, d == st::FrequencyScale::Direction::reversed);
+}
+
 void StEqEditor::applyScaleSettings()
 {
     if (panel == nullptr) return;
@@ -159,6 +176,7 @@ void StEqEditor::updatePanel()
         const auto& a = display.getAnalyzer();
         return a.post ? &display.getSpectrum (1) : (a.pre ? &display.getSpectrum (0) : nullptr);
     };
+    panel->getScale().getDirection = &StEqEditor::scaleDirection;
     applyScaleSettings();
     if (listening) panel->setListening (true);
     panel->getScale().snapToTargets();

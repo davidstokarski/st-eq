@@ -30,7 +30,8 @@ macOS (Apple Silicon + Intel). Built on [st-shell](https://github.com/davidstoka
   band or free trigger range (drag its handles in the display), external side chain and audition
 - **Adaptive frequency scale** along the top of the band island: at rest it shows the band's true width (drag its ends
   for Q); small moves open it up for fine tuning; sweeping brings up the live spectrum and settles onto peaks. Add a
-  keyboard with note snapping, or pin one view in Settings > Frequency Scale
+  keyboard with note snapping, or pin one view in Settings > Frequency Scale (where you can also reverse which way dragging
+  and scrolling move the frequency, for every ST EQ at once)
 - **Spectral dynamics**: switch a dynamic band to spectral (the bars icon in its dynamics section, Alt-Shift-click to
   create one, or the band menu) and each frequency inside it is compressed / expanded on its own — resonances that
   come and go are tamed without touching the rest of the band. Density and Tilt in the expanded section;

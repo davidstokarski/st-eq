@@ -25,6 +25,14 @@ public:
     steq::InstanceHub& getInstanceHub() noexcept { return hub; }
     st::MultiView* getMultiView() noexcept { return multiView.get(); }
 
+    /** Which way dragging the frequency scale and scrolling on it move the frequency (settings menu). It belongs to the
+        user: every ST EQ follows a change at once, open ones included (each scale reads it as a drag or scroll starts),
+        and it is kept for the next session. */
+    static st::FrequencyScale::Direction scaleDirection();
+    static void setScaleDirection (st::FrequencyScale::Direction);
+    /** ST EQ's own items of the settings (gear) menu, as it shows them now (tests). */
+    juce::PopupMenu getSettingsItems() { juce::PopupMenu m; if (header.extendSettingsMenu) header.extendSettingsMenu (m); return m; }
+
 private:
     StEqProcessor& proc;
     steq::EqDisplay display;
@@ -46,7 +54,7 @@ private:
     bool scaleFollowsDrag = false;   // a band drag in the display is mostly moving its frequency
 
     // the frequency scale's settings belong to the user, not to the session or a preset
-    static inline const juce::String scaleViewKey = "eqScaleView", settleKey = "eqScaleSettle";
+    static inline const juce::String scaleViewKey = "eqScaleView", settleKey = "eqScaleSettle", reversedKey = "eqScaleReversed";
     static int scaleView();
     void applyScaleSettings();
     void stepBand (int direction);
