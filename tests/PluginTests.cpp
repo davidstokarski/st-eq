@@ -1135,13 +1135,17 @@ static void testIsland (StEqProcessor& p)
     const int b = p.addBand (Shape::bell, 1000.0f, 3.0f, 1.0f), other = p.addBand (Shape::bell, 5000.0f, 2.0f, 2.0f);
     p.uiState.setProperty ("selection", juce::String (b), nullptr);
     p.uiState.setProperty ("primary", b, nullptr);
-    // the drag / scroll direction is this user's setting: standard for these checks, and theirs again afterwards
-    struct KeepDirection
+    // the scale's settings are this user's: the standard direction for these checks, and theirs again afterwards
+    struct KeepScaleSettings
     {
-        Scale::Direction was = StEqEditor::scaleDirection();
-        ~KeepDirection() { StEqEditor::setScaleDirection (was); }
-    } keepDirection;
-    StEqEditor::setScaleDirection (Scale::Direction::standard);
+        StEqEditor::ScaleSettings was = StEqEditor::getScaleSettings();
+        ~KeepScaleSettings() { StEqEditor::setScaleSettings (was); }
+    } keepScaleSettings;
+    {
+        auto start = keepScaleSettings.was;
+        start.direction = Scale::Direction::standard;
+        StEqEditor::setScaleSettings (start);
+    }
     // ---- double-click types, Cmd-click resets, on every control that holds a number
     {
         std::unique_ptr<juce::AudioProcessorEditor> gestureEditor (p.createEditor());
@@ -1245,8 +1249,8 @@ static void testIsland (StEqProcessor& p)
         frames (90);
     }
 
-    // drag / scroll direction: one setting for every ST EQ. Changed in one of them (as its settings menu does), it
-    // applies at once to the islands already open in all of them
+    // the scale's settings (direction, view, settling) are one set for every ST EQ. Changed in one of them (from its
+    // settings menu), or by an ST EQ in another process, they apply at once to the islands already open in all of them
     {
         StEqProcessor p2;
         p2.setPlayConfigDetails (2, 2, 48000.0, 512);
@@ -1315,6 +1319,48 @@ static void testIsland (StEqProcessor& p)
             if (const auto standard2 = item (e2, standardItem); standard2 && standard2->action) standard2->action();   // picked in the second one
             check (StEqEditor::scaleDirection() == Scale::Direction::standard && dragBy (-30.0f) > 1100.0f && scrollUp() > 1010.0f,
                    "direction: back to standard from the second ST EQ, at once");
+
+            // the view and settling onto peaks, picked in the first ST EQ: the second one's open island follows
+            auto pickIn = [&] (StEqEditor& editor, const juce::String& text)
+            {
+                const auto it = item (editor, text);
+                if (it && it->action) it->action();
+            };
+            pickIn (e, "Always Spectrum");
+            check (s2.getPreference() == Scale::Preference::spectrum, "scale settings: Always Spectrum in one ST EQ holds the other's open island there");
+            pickIn (e, "Always Fine");
+            check (s2.getPreference() == Scale::Preference::fine, "scale settings: ... Always Fine too");
+            check (e.getBandPanel()->getScale().getPreference() == Scale::Preference::fine, "scale settings: ... and the first one's own island");
+            const bool settled = s2.settlesOnPeaks();
+            pickIn (e, "Settle onto Peaks");
+            const auto settleItem2 = item (e2, "Settle onto Peaks");
+            check (s2.settlesOnPeaks() == ! settled && settleItem2 && settleItem2->isTicked == ! settled, "scale settings: ... and Settle onto Peaks");
+            pickIn (e2, "Settle onto Peaks");
+            check (s2.settlesOnPeaks() == settled && e.getBandPanel()->getScale().settlesOnPeaks() == settled,
+                   "scale settings: switched back in the second ST EQ, both islands follow");
+
+            // an ST EQ in another process (hosts that run each plug-in on its own) writes the shared file: the open
+            // islands here follow at the next look at the file (every half second; done now)
+            {
+                juce::PropertiesFile::Options o;   // the shared settings file, as st::userSettings opens it
+                o.applicationName = "settings";
+                o.folderName = st::kCompanyName;
+                o.filenameSuffix = "settings";
+                o.osxLibrarySubFolder = "Application Support";
+                juce::PropertiesFile elsewhere (o);
+                juce::Thread::sleep (20);   // a modification time after this process's own last write
+                elsewhere.setValue ("eqScaleView", 1);   // Always Range and Q
+                elsewhere.saveIfNeeded();
+                st::userSettings::checkForChanges();
+                check (s2.getPreference() == Scale::Preference::range && e.getBandPanel()->getScale().getPreference() == Scale::Preference::range,
+                       "scale settings: a change from another process reaches the open islands");
+                juce::Thread::sleep (20);
+                elsewhere.setValue ("eqScaleReversed", true);
+                elsewhere.saveIfNeeded();
+                check (dragBy (30.0f) > 1100.0f, "direction: ... the direction too, from the next drag");
+                elsewhere.setValue ("eqScaleReversed", false);
+                elsewhere.saveIfNeeded();
+            }
         }
         ed2.reset();
         p.setBandValue (b, "freq", 1000.0f);
