@@ -452,7 +452,7 @@ void testOddStates (const Released& rel)
 //==============================================================================
 /** Loads a session into a running instance, starts playback again and plays 96 blocks of fixed noise; the last
     4 blocks, left then right (the same steps as fixtures/capture). */
-std::vector<float> render (StEqProcessor& p, const juce::MemoryBlock& state)
+std::vector<float> render (StEqProcessor& p, const juce::MemoryBlock& state, const juce::StringArray& switchedOn)
 {
     juce::AudioBuffer<float> buf (2, 512);
     juce::MidiBuffer midi;
@@ -461,6 +461,9 @@ std::vector<float> render (StEqProcessor& p, const juce::MemoryBlock& state)
     p.prepareToPlay (48000.0, 512);
     silence (2);
     load (p, state);
+    for (auto& id : switchedOn)
+        if (auto* q = p.apvts.getParameter (id)) q->setValueNotifyingHost (1.0f);
+        else check (false, "parameter " + id + " is there");
     silence (2);
     st::pumpMessages (0.06);
     silence (14);
@@ -480,7 +483,12 @@ std::vector<float> render (StEqProcessor& p, const juce::MemoryBlock& state)
     return out[0];
 }
 
-/** The same samples come out as from the released binary. */
+/** The same samples come out as from the released binary.
+
+    One band is left out: band 11 of "dense_audible", a 36 dB/oct notch at 21.7 kHz, is bypassed here and was bypassed in the
+    released plug-in when its reference was recorded. At 48 kHz it sits next to Nyquist, where st-shell's EqDesign was changed
+    on purpose: the released design was up to 21 dB off the analog curve there, the new one is closer, so the two cannot sound
+    the same. The other 15 bands that play in that session (every third one is bypassed in it) are held to the released sound. */
 void testSound()
 {
     std::cout << "  sound\n";
@@ -489,7 +497,8 @@ void testSound()
         const auto ref = fixture (juce::String ("released-") + s + ".f32.gz");
         const auto* old = static_cast<const float*> (ref.getData());
         StEqProcessor p;
-        const auto now = render (p, fixture (juce::String ("0.1.1-") + s + ".vst3.gz"));
+        const juce::StringArray leftOut = juce::String (s) == "dense_audible" ? juce::StringArray { "b11_bypass" } : juce::StringArray();
+        const auto now = render (p, fixture (juce::String ("0.1.1-") + s + ".vst3.gz"), leftOut);
         check (now.size() * sizeof (float) == ref.getSize(), juce::String (s) + " reference length");
         if (now.size() * sizeof (float) != ref.getSize()) continue;
 

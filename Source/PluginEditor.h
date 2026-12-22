@@ -4,7 +4,7 @@
 #include "ui/Panels.h"
 #include "ui/Instances.h"
 
-class StEqEditor : public st::EditorBase
+class StEqEditor : public st::EditorBase, private st::userSettings::Listener
 {
 public:
     explicit StEqEditor (StEqProcessor&);
@@ -24,6 +24,23 @@ public:
     void openOutput() { if (outputPanel == nullptr) toggleOutput(); }
     steq::InstanceHub& getInstanceHub() noexcept { return hub; }
     st::MultiView* getMultiView() noexcept { return multiView.get(); }
+
+    /** The frequency scale's settings (settings menu > Frequency Scale): which view it holds (0 = automatic, then
+        range, fine, spectrum), whether sweeps settle onto spectrum peaks and which way dragging and scrolling move the
+        frequency. They belong to the user, not to the session: kept for the next one, and a change made in one ST EQ
+        reaches every open one at once (st::userSettings tells them; the direction is also read as each drag or scroll
+        starts). */
+    struct ScaleSettings
+    {
+        int view = 0;
+        bool settle = true;
+        st::FrequencyScale::Direction direction = st::FrequencyScale::Direction::standard;
+    };
+    static ScaleSettings getScaleSettings();
+    static void setScaleSettings (const ScaleSettings&);
+    static st::FrequencyScale::Direction scaleDirection();
+    /** ST EQ's own items of the settings (gear) menu, as it shows them now (tests). */
+    juce::PopupMenu getSettingsItems() { juce::PopupMenu m; if (header.extendSettingsMenu) header.extendSettingsMenu (m); return m; }
 
 private:
     StEqProcessor& proc;
@@ -46,9 +63,9 @@ private:
     bool scaleFollowsDrag = false;   // a band drag in the display is mostly moving its frequency
 
     // the frequency scale's settings belong to the user, not to the session or a preset
-    static inline const juce::String scaleViewKey = "eqScaleView", settleKey = "eqScaleSettle";
-    static int scaleView();
+    static inline const juce::String scaleViewKey = "eqScaleView", settleKey = "eqScaleSettle", reversedKey = "eqScaleReversed";
     void applyScaleSettings();
+    void userSettingsChanged() override { applyScaleSettings(); }   // in this ST EQ or any other
     void stepBand (int direction);
     void toggleMatch();
     void toggleInstances();

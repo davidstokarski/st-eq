@@ -1140,6 +1140,17 @@ static void testIsland (StEqProcessor& p)
     const int b = p.addBand (Shape::bell, 1000.0f, 3.0f, 1.0f), other = p.addBand (Shape::bell, 5000.0f, 2.0f, 2.0f);
     p.uiState.setProperty ("selection", juce::String (b), nullptr);
     p.uiState.setProperty ("primary", b, nullptr);
+    // the scale's settings are this user's: the standard direction for these checks, and theirs again afterwards
+    struct KeepScaleSettings
+    {
+        StEqEditor::ScaleSettings was = StEqEditor::getScaleSettings();
+        ~KeepScaleSettings() { StEqEditor::setScaleSettings (was); }
+    } keepScaleSettings;
+    {
+        auto start = keepScaleSettings.was;
+        start.direction = Scale::Direction::standard;
+        StEqEditor::setScaleSettings (start);
+    }
     // ---- double-click types, Cmd-click resets, on every control that holds a number
     {
         std::unique_ptr<juce::AudioProcessorEditor> gestureEditor (p.createEditor());
@@ -1241,6 +1252,124 @@ static void testIsland (StEqProcessor& p)
         check (std::abs (midi2 - std::round (midi2)) > 0.02f && p.getBand (b).freq > before, "notes: Shift lands between them");
         d.setPiano (false);
         frames (90);
+    }
+
+    // the scale's settings (direction, view, settling) are one set for every ST EQ. Changed in one of them (from its
+    // settings menu), or by an ST EQ in another process, they apply at once to the islands already open in all of them
+    {
+        StEqProcessor p2;
+        p2.setPlayConfigDetails (2, 2, 48000.0, 512);
+        p2.prepareToPlay (48000.0, 512);
+        const int b2 = p2.addBand (Shape::bell, 1000.0f, 3.0f, 1.0f);
+        p2.uiState.setProperty ("selection", juce::String (b2), nullptr);
+        p2.uiState.setProperty ("primary", b2, nullptr);
+        std::unique_ptr<juce::AudioProcessorEditor> ed2 (p2.createEditor());
+        ed2->setSize (StEqEditor::designWidth, StEqEditor::designHeight);
+        auto* panel2 = dynamic_cast<StEqEditor*> (ed2.get())->getBandPanel();
+        check (panel2 != nullptr, "direction: a second ST EQ shows its island");
+        if (panel2 != nullptr)
+        {
+            auto& s2 = panel2->getScale();
+            s2.setSettleOnPeaks (false);
+            MouseSim m2 { s2, {} };
+            const auto at2 = s2.getMarkerPosition().translated (-60.0f, 18.0f);
+            auto moved = [&] (std::function<void()> gesture)   // the second band's frequency after a gesture from 1 kHz
+            {
+                p2.setBandValue (b2, "freq", 1000.0f);
+                gesture();
+                return p2.getBand (b2).freq;
+            };
+            auto dragBy = [&] (float dx) { return moved ([&] { m2.drag (at2, at2.translated (dx, 0.0f)); }); };
+            auto scrollUp = [&] { return moved ([&] { m2.wheel (at2, 0.1f); }); };
+            check (dragBy (-30.0f) > 1100.0f && dragBy (30.0f) < 900.0f, "direction: standard, dragging the ruler left raises the frequency, right lowers it");
+            check (scrollUp() > 1010.0f, "direction: standard, scrolling up raises it");
+
+            // the two items in the Frequency Scale submenu of the settings menu
+            const juce::String standardItem = "Drag Left / Scroll Up for Higher", reversedItem = "Drag Right / Scroll Down for Higher";
+            auto item = [] (StEqEditor& editor, const juce::String& text)
+            {
+                std::optional<juce::PopupMenu::Item> found;
+                const auto menu = editor.getSettingsItems();
+                for (juce::PopupMenu::MenuItemIterator it (menu, true); it.next();)
+                    if (it.getItem().text == text) found = it.getItem();
+                return found;
+            };
+            auto& e2 = *dynamic_cast<StEqEditor*> (ed2.get());
+            const auto standard1 = item (e, standardItem), reversed1 = item (e, reversedItem);
+            check (standard1 && reversed1 && standard1->isTicked && ! reversed1->isTicked && reversed1->action,
+                   "direction: settings > Frequency Scale offers both directions, standard ticked");
+            if (reversed1 && reversed1->action) reversed1->action();   // picked in the first ST EQ
+            check (StEqEditor::scaleDirection() == Scale::Direction::reversed, "direction: kept as the user's setting");
+            const auto reversed2 = item (e2, reversedItem);
+            check (reversed2 && reversed2->isTicked, "direction: the second ST EQ's menu shows it too");
+            float f = dragBy (30.0f);
+            check (f > 1100.0f, "direction: reversed in one ST EQ, dragging another's open ruler right raises it (" + juce::String (f, 0) + " Hz)");
+            f = dragBy (-30.0f);
+            check (f < 900.0f, "direction: ... and left lowers it (" + juce::String (f, 0) + " Hz)");
+            f = scrollUp();
+            check (f < 990.0f, "direction: ... and scrolling up lowers it (" + juce::String (f, 0) + " Hz)");
+            const float qBefore = p2.getBand (b2).q;
+            m2.wheel (s2.getGripPosition (1), 0.1f);
+            check (p2.getBand (b2).q > qBefore, "direction: the Q grips keep their own direction (scrolling up narrows)");
+
+            auto& s = scale();
+            MouseSim m { s, {} };
+            const auto at = s.getMarkerPosition().translated (-60.0f, 18.0f);
+            p.setBandValue (b, "freq", 1000.0f);
+            frames (60);
+            m.drag (at, at.translated (30.0f, 0.0f));
+            f = p.getBand (b).freq;
+            check (f > 1100.0f, "direction: the first ST EQ's open island follows too (" + juce::String (f, 0) + " Hz)");
+
+            if (const auto standard2 = item (e2, standardItem); standard2 && standard2->action) standard2->action();   // picked in the second one
+            check (StEqEditor::scaleDirection() == Scale::Direction::standard && dragBy (-30.0f) > 1100.0f && scrollUp() > 1010.0f,
+                   "direction: back to standard from the second ST EQ, at once");
+
+            // the view and settling onto peaks, picked in the first ST EQ: the second one's open island follows
+            auto pickIn = [&] (StEqEditor& editor, const juce::String& text)
+            {
+                const auto it = item (editor, text);
+                if (it && it->action) it->action();
+            };
+            pickIn (e, "Always Spectrum");
+            check (s2.getPreference() == Scale::Preference::spectrum, "scale settings: Always Spectrum in one ST EQ holds the other's open island there");
+            pickIn (e, "Always Fine");
+            check (s2.getPreference() == Scale::Preference::fine, "scale settings: ... Always Fine too");
+            check (e.getBandPanel()->getScale().getPreference() == Scale::Preference::fine, "scale settings: ... and the first one's own island");
+            const bool settled = s2.settlesOnPeaks();
+            pickIn (e, "Settle onto Peaks");
+            const auto settleItem2 = item (e2, "Settle onto Peaks");
+            check (s2.settlesOnPeaks() == ! settled && settleItem2 && settleItem2->isTicked == ! settled, "scale settings: ... and Settle onto Peaks");
+            pickIn (e2, "Settle onto Peaks");
+            check (s2.settlesOnPeaks() == settled && e.getBandPanel()->getScale().settlesOnPeaks() == settled,
+                   "scale settings: switched back in the second ST EQ, both islands follow");
+
+            // an ST EQ in another process (hosts that run each plug-in on its own) writes the shared file: the open
+            // islands here follow at the next look at the file (every half second; done now)
+            {
+                juce::PropertiesFile::Options o;   // the shared settings file, as st::userSettings opens it
+                o.applicationName = "settings";
+                o.folderName = st::kCompanyName;
+                o.filenameSuffix = "settings";
+                o.osxLibrarySubFolder = "Application Support";
+                juce::PropertiesFile elsewhere (o);
+                juce::Thread::sleep (20);   // a modification time after this process's own last write
+                elsewhere.setValue ("eqScaleView", 1);   // Always Range and Q
+                elsewhere.saveIfNeeded();
+                st::userSettings::checkForChanges();
+                check (s2.getPreference() == Scale::Preference::range && e.getBandPanel()->getScale().getPreference() == Scale::Preference::range,
+                       "scale settings: a change from another process reaches the open islands");
+                juce::Thread::sleep (20);
+                elsewhere.setValue ("eqScaleReversed", true);
+                elsewhere.saveIfNeeded();
+                check (dragBy (30.0f) > 1100.0f, "direction: ... the direction too, from the next drag");
+                elsewhere.setValue ("eqScaleReversed", false);
+                elsewhere.saveIfNeeded();
+            }
+        }
+        ed2.reset();
+        p.setBandValue (b, "freq", 1000.0f);
+        frames (60);
     }
 
     // automation doesn't switch views; a fixed preference does

@@ -20,30 +20,29 @@ StEqEditor::StEqEditor (StEqProcessor& p)
             if (! on) safe->display.setView (steq::EqDisplay::View::threeD);
         });
 
-        // the band island's frequency scale: which view it shows, shared by every ST EQ of this user
+        // the band island's frequency scale: the user's settings, shared by every ST EQ (open ones follow at once)
         juce::PopupMenu scale;
-        const int view = scaleView();
+        const auto settings = getScaleSettings();
+        auto pick = [] (auto change) { return [change] { auto s = getScaleSettings(); change (s); setScaleSettings (s); }; };
         const juce::StringArray names { "Automatic", "Always Range and Q", "Always Fine", "Always Spectrum" };
         for (int i = 0; i < names.size(); ++i)
         {
-            scale.addItem (names[i], true, view == i, [safe = juce::Component::SafePointer<StEqEditor> (this), i]
-            {
-                st::userSettings::setInt (scaleViewKey, i);
-                if (safe != nullptr) safe->applyScaleSettings();
-            });
+            scale.addItem (names[i], true, settings.view == i, pick ([i] (ScaleSettings& s) { s.view = i; }));
             if (i == 0) scale.addSeparator();
         }
         scale.addSeparator();
-        const bool settle = st::userSettings::getBool (settleKey, true);
-        scale.addItem ("Settle onto Peaks", true, settle, [safe = juce::Component::SafePointer<StEqEditor> (this), settle]
-        {
-            st::userSettings::setBool (settleKey, ! settle);
-            if (safe != nullptr) safe->applyScaleSettings();
-        });
+        scale.addItem ("Settle onto Peaks", true, settings.settle, pick ([] (ScaleSettings& s) { s.settle = ! s.settle; }));
         scale.addItem ("Show Notes", true, display.isPiano(), [safe = juce::Component::SafePointer<StEqEditor> (this)]
         {
             if (safe != nullptr) safe->display.setPiano (! safe->display.isPiano());
         });
+        // which way drag and scroll move the frequency
+        scale.addSeparator();
+        using Direction = st::FrequencyScale::Direction;
+        scale.addItem ("Drag Left / Scroll Up for Higher", true, settings.direction == Direction::standard,
+                       pick ([] (ScaleSettings& s) { s.direction = Direction::standard; }));
+        scale.addItem ("Drag Right / Scroll Down for Higher", true, settings.direction == Direction::reversed,
+                       pick ([] (ScaleSettings& s) { s.direction = Direction::reversed; }));
         m.addSubMenu ("Frequency Scale", scale);
     };
 
@@ -97,10 +96,12 @@ StEqEditor::StEqEditor (StEqProcessor& p)
     if (panel != nullptr) { panelX.snap (targetPanelX()); panelFade.snap (1.0f); }
 
     relayout();
+    st::userSettings::addListener (this);
 }
 
 StEqEditor::~StEqEditor()
 {
+    st::userSettings::removeListener (this);
     multiView.reset();
     outputPanel.reset();
     display.setCollisionReference (nullptr);
@@ -109,13 +110,36 @@ StEqEditor::~StEqEditor()
     outgoing.reset();
 }
 
-int StEqEditor::scaleView() { return juce::jlimit (0, 3, st::userSettings::getInt (scaleViewKey, 0)); }
+StEqEditor::ScaleSettings StEqEditor::getScaleSettings()
+{
+    ScaleSettings s;
+    s.view = juce::jlimit (0, 3, st::userSettings::getInt (scaleViewKey, 0));
+    s.settle = st::userSettings::getBool (settleKey, true);
+    s.direction = scaleDirection();
+    return s;
+}
+
+void StEqEditor::setScaleSettings (const ScaleSettings& s)
+{
+    // only what changed: every write tells all the open ST EQs
+    const auto now = getScaleSettings();
+    if (s.view != now.view) st::userSettings::setInt (scaleViewKey, s.view);
+    if (s.settle != now.settle) st::userSettings::setBool (settleKey, s.settle);
+    if (s.direction != now.direction) st::userSettings::setBool (reversedKey, s.direction == st::FrequencyScale::Direction::reversed);
+}
+
+st::FrequencyScale::Direction StEqEditor::scaleDirection()
+{
+    // read from the shared settings file each time: ST EQs in other processes (sandboxed hosts) may have changed it
+    return st::userSettings::getBool (reversedKey, false) ? st::FrequencyScale::Direction::reversed : st::FrequencyScale::Direction::standard;
+}
 
 void StEqEditor::applyScaleSettings()
 {
     if (panel == nullptr) return;
-    panel->getScale().setPreference ((st::FrequencyScale::Preference) scaleView());
-    panel->getScale().setSettleOnPeaks (st::userSettings::getBool (settleKey, true));
+    const auto s = getScaleSettings();
+    panel->getScale().setPreference ((st::FrequencyScale::Preference) s.view);
+    panel->getScale().setSettleOnPeaks (s.settle);
 }
 
 void StEqEditor::updatePanel()
@@ -159,6 +183,7 @@ void StEqEditor::updatePanel()
         const auto& a = display.getAnalyzer();
         return a.post ? &display.getSpectrum (1) : (a.pre ? &display.getSpectrum (0) : nullptr);
     };
+    panel->getScale().getDirection = &StEqEditor::scaleDirection;
     applyScaleSettings();
     if (listening) panel->setListening (true);
     panel->getScale().snapToTargets();
