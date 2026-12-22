@@ -1,5 +1,7 @@
 // Captures saved states and parameter tables from a released ST EQ binary (hosted VST3 + AU).
 //   CFFIXED_USER_HOME=<empty folder> capture <vst3> <au> <version> <outdir>
+// Only the sound of a session that was captured before:
+//   CFFIXED_USER_HOME=<empty folder> capture --sound <vst3> <session.vst3.gz> <out.f32.gz> [<parameter to switch on, by name> ...]
 // The preset / A-B states come from clicks in the 0.1.x header: a later header needs other coordinates (look at <version>-editor.png).
 #import <AppKit/AppKit.h>
 #include <AudioToolbox/AudioToolbox.h>
@@ -129,6 +131,31 @@ static void write (const File& f, const MemoryBlock& mb)
 {
     f.deleteFile(); FileOutputStream o (f); GZIPCompressorOutputStream z (o, 9, GZIPCompressorOutputStream::windowBitsGZIP); z.write (mb.getData(), mb.getSize()); z.flush();
 }
+static MemoryBlock read (const File& f)
+{
+    FileInputStream in (f);
+    if (! in.openedOk()) die ("cannot read " + f.getFullPathName());
+    GZIPDecompressorInputStream z (&in, false, GZIPDecompressorInputStream::gzipFormat);
+    MemoryBlock mb; z.readIntoMemoryBlock (mb); return mb;
+}
+/** The reference sound of a session, in a fresh instance. `on`: parameters switched on after it was loaded. */
+static MemoryBlock soundOf (const String& vst3, const MemoryBlock& session, const StringArray& on)
+{
+    Host f (vst3); f.load (session);
+    for (auto& name : on)
+    {
+        int found = -1;
+        for (int i = 0; i < f.p->getParameters().size(); ++i) if (f.p->getParameters()[i]->getName (200) == name) found = i;
+        if (found < 0) die ("no param " + name);
+        f.set (found, 1.0f);
+    }
+    f.settle();
+    const auto r1 = f.render(), r2 = f.render();
+    std::cout << "  render repeatable " << (r1 == r2) << " peak " << FloatVectorOperations::findMaximum ((const float*) r1.getData(), 4096) << " in ch " << f.p->getTotalNumInputChannels() << std::endl;
+    return r1;
+}
+/** Bands that are bypassed for the reference sound: StateCompat.cpp (testSound) does the same and says why. */
+static StringArray bypassedFor (const String& state) { return state == "dense_audible" ? StringArray { "Band 11 Bypass" } : StringArray(); }
 static String csv (const String& s) { return "\"" + s.replace ("\"", "\"\"") + "\""; }
 
 //==============================================================================
@@ -159,6 +186,12 @@ int main (int argc, char** argv)
     if (argc < 5) die ("usage");
     ScopedJuceInitialiser_GUI gui;
     Process::setDockIconVisible (false);
+    if (String (argv[1]) == "--sound")
+    {
+        if (SystemStats::getEnvironmentVariable ("CFFIXED_USER_HOME", {}).isEmpty()) die ("set CFFIXED_USER_HOME to an empty folder");
+        write (File (String (argv[4])), soundOf (argv[2], read (File (String (argv[3]))), StringArray (argv + 5, argc - 5)));
+        _exit (0);
+    }
     const String vst3 (argv[1]), au (argv[2]), ver (argv[3]);
     const File out { String (argv[4]) };
     out.createDirectory();
@@ -321,11 +354,7 @@ int main (int argc, char** argv)
         reload.push_back (f.values()); latency.push_back (f.p->getLatencySamples());
         Au g (comp); g.load (mb);
         if (name == "dense_audible" || name == "mix" || name == "preset_b")
-        {
-            const auto r1 = f.render(), r2 = f.render();
-            std::cout << "  render " << name << " repeatable " << (r1 == r2) << " peak " << FloatVectorOperations::findMaximum ((const float*) r1.getData(), 4096) << " in ch " << f.p->getTotalNumInputChannels() << std::endl;
-            write (out.getChildFile (ver + "-" + name + ".f32.gz"), r1);
-        }
+            write (out.getChildFile (ver + "-" + name + ".f32.gz"), soundOf (vst3, mb, bypassedFor (name)));
         int bad = 0; double worst = 0;
         for (int i = 0; i < n - 1; ++i)
         {
