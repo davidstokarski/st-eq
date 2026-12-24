@@ -51,29 +51,43 @@ private:
 };
 
 //==============================================================================
-/** ST EQ's module in the multiview (st::MultiView, via StEqProcessor::createStripView): the instance's full
-    EQ display in compact form (bands, menus, parameter display, solo) and a bypass switch. Also shown by
-    other ST plug-ins' multiviews, rendered off screen, so its controls handle the mouse themselves. */
-class EqStrip : public juce::Component
+/** ST EQ's card in the multiview (st::MultiView, via StEqProcessor::createStripView): the curve with what the dynamics
+    are doing to it, the spectrum behind it, and when it is open the bands' dots to drag and the selected band's knobs.
+    Double-click the open picture to add a band. */
+class EqStrip : public st::CardView
 {
 public:
     explicit EqStrip (StEqProcessor&);
-    EqDisplay& getDisplay() noexcept { return display; }
-    juce::Component& getBypassSwitch() noexcept { return power; }
-    void resized() override;
+
+    int getSelectedBand() const noexcept { return selected; }
+    /** Where a frequency and a gain are in the picture. */
+    juce::Point<float> getPointFor (float hz, float db, juce::Rectangle<float> picture) const;
+
+    void mouseDoubleClick (const juce::MouseEvent&) override;
 
 private:
-    /** Bypass switch (top left): lights when the EQ is bypassed; click toggles. */
-    struct Power : juce::Component, juce::SettableTooltipClient
+    static constexpr int numPoints = 200;
+    struct Drawn
     {
-        explicit Power (StEqProcessor&);
-        void paint (juce::Graphics&) override;
-        void mouseDown (const juce::MouseEvent&) override;
-        juce::ParameterAttachment attachment;
-        bool on = false;
+        BandParams params;
+        float live = 0.0f, scale = 1.0f;
+        std::array<float, (size_t) numPoints + 1> db {};
     };
-    EqDisplay display;
-    Power power;
+    StEqProcessor& proc;
+    st::card::Spectrum spectrum;
+    std::array<Drawn, (size_t) kMaxBands> bands;
+    st::Animated range { 8.0f, 8.0f };
+    int selected = -1;
+    bool fresh = true;
+
+    juce::Array<int> usedBands() const;
+    float dotDb (const BandParams&) const;
+    void showShapeMenu();
+    void paintPicture (juce::Graphics&, juce::Rectangle<float>, Mode) override;
+    bool advance (double dt) override;
+    Heading getHeading() const override;
+    std::vector<Handle> getHandles (juce::Rectangle<float>) const override;
+    std::vector<KnobSpec> getKnobs() const override;
 };
 
 } // namespace steq

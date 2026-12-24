@@ -1,6 +1,7 @@
 // Whole-plugin tests (response per processing mode, latency, dynamics, stress, state, CPU) and editor snapshots.
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include <st_shell/testing/st_cards.h>
 #include <st_shell/testing/st_gestures.h>
 #include <st_shell/testing/st_test_app.h>
 #if JUCE_MAC
@@ -1645,17 +1646,6 @@ static void testDisplay3D (StEqProcessor& p)
         setParam (p, ids::mode3d, 1.0f);
     }
 
-    // the multiview strip follows the instance's view
-    {
-        auto strip = p.createStripView();
-        strip->setSize (600, 150);
-        auto* es = dynamic_cast<EqStrip*> (strip.get());
-        check (es != nullptr && es->getDisplay().getView() == View::threeD, "multiview strip: 3D like the instance");
-        juce::Image img (juce::Image::ARGB, 600, 150, true);
-        juce::Graphics g (img);
-        strip->paintEntireComponent (g, true);
-    }
-
     // 3D off: front again
     setParam (p, ids::mode3d, 0.0f);
     d.syncFromParameters();
@@ -1752,20 +1742,18 @@ static void testInstancesAndOutput (StEqProcessor& p)
         check (mv != nullptr && mv->getParentComponent() != nullptr && mv->getBounds() == mv->getParentComponent()->getLocalBounds(),
                "multiview covers the whole plugin window");
         auto* strip = mv != nullptr ? dynamic_cast<EqStrip*> (mv->getModuleComponent (other->getInstanceUid())) : nullptr;
-        check (strip != nullptr && strip->getDisplay().isCompact(), "editable EQ module for the other instance");
+        check (strip != nullptr && strip->getMode() != st::CardView::Mode::open, "a closed EQ card for the other instance");
         if (strip != nullptr)
         {
-            // edit the other track from here: double-click its display creates a band there
-            auto& od = strip->getDisplay();
-            od.syncFromParameters();
-            MouseSim ms { od, {} };
+            // edit the other track from here: open its card, a double-click in the picture creates a band there
+            mv->openCard (other->getInstanceUid(), false);
+            check (strip->getMode() == st::CardView::Mode::open && strip->getNumKnobs() == 3, "opened: Freq, Gain and Q");
+            MouseSim ms { *strip, {} };
             const int before2 = other->getNumUsedBands();
-            ms.doubleClick ({ od.xForHz (3000.0f), od.yForDb (5.0f) });
-            check (other->getNumUsedBands() == before2 + 1 && p.getNumUsedBands() == 0, "editing a module edits that track only");
-            MouseSim mb { strip->getBypassSwitch(), {} };
-            mb.click ({ 8.0f, 8.0f });
-            check (other->refs.bypass.getBool() && ! p.refs.bypass.getBool(), "module bypass switch bypasses that track");
-            mb.click ({ 8.0f, 8.0f });
+            ms.doubleClick (strip->getPointFor (3000.0f, 5.0f, strip->pictureArea()));
+            check (other->getNumUsedBands() == before2 + 1 && p.getNumUsedBands() == 0, "editing a card edits that track only");
+            st::testing::checkCard (*other, [] (bool ok, const juce::String& what) { check (ok, what); });
+            check (! p.refs.bypass.getBool(), "and only bypasses that track");
         }
 
         // a second plug-in on the same track joins that row
@@ -1776,12 +1764,11 @@ static void testInstancesAndOutput (StEqProcessor& p)
         sameTrack.reset();
         check (mv->getNumModules() == 2, "removed module dropped synchronously");
 
-        mv->setHoveredInstance (other->getInstanceUid());
+        mv->openCard (other->getInstanceUid());
         juce::Image wimg (juce::Image::ARGB, mv->getWidth(), mv->getHeight(), true);
-        for (int i = 0; i < 40; ++i) { juce::Graphics g (wimg); mv->paintEntireComponent (g, true); }
+        for (int i = 0; i < 40; ++i) { mv->tick (0.02); juce::Graphics g (wimg); mv->paintEntireComponent (g, true); }
 
         // destroy the other instance while the multiview shows it: its module goes first, no crash
-        mv->setHoveredInstance (0);
         other.reset();
         check (e->getInstanceHub().getOthers().empty() && mv->getNumRows() == 1, "removed instance's row dropped synchronously");
         { juce::Graphics g (wimg); mv->paintEntireComponent (g, true); }
@@ -1941,9 +1928,8 @@ static void testCrossPlugin (StEqProcessor& p)
         check (found, "ST Sat drive parameter found");
         AudioUnitParameterValue before = 0, after = 0;
         AudioUnitGetParameter (au, driveId, kAudioUnitScope_Global, 0, &before);
-        const int knobs = (int) ((W - 42) / juce::jlimit (54, 110, juce::roundToInt ((float) H * 0.62f)));
-        const float kw = (float) juce::jmin ((W - 24) / juce::jmax (1, knobs), juce::jlimit (54, 110, juce::roundToInt ((float) H * 0.62f)));
-        const float x0 = 12.0f + ((float) (W - 24) - kw * (float) knobs) * 0.5f + kw * 0.5f, y0 = (float) H * 0.5f;
+        // (the first of the six knobs on the right: st::CardView)
+        const float x0 = (float) W - 11.0f - 5.5f * 57.0f, y0 = (float) H * 0.5f;
         api->mouse (view, st::shared::mouseMove, x0, y0, 0, 0, 0, 1);
         api->mouse (view, st::shared::mouseDown, x0, y0, st::shared::modLeft, 0, 0, 1);
         for (int i = 1; i <= 10; ++i) api->mouse (view, st::shared::mouseDrag, x0, y0 - 6.0f * (float) i, st::shared::modLeft, 0, 0, 1);
@@ -2398,14 +2384,8 @@ struct SnapshotApp : juce::JUCEApplicationBase
             e.openInstances();
             if (auto* w = e.getMultiView(); w != nullptr && ! extras.empty())
             {
-                w->setHoveredInstance (extras[0]->getInstanceUid());
-                if (auto* strip = dynamic_cast<EqStrip*> (w->getModuleComponent (extras[0]->getInstanceUid())))
-                {
-                    auto& d = strip->getDisplay();
-                    d.syncFromParameters();
-                    MouseSim m { d, {} };
-                    d.mouseMove (m.ev (d.dotPosition (1), {}));
-                }
+                w->openCard (extras[0]->getInstanceUid(), false);
+                for (int i = 0; i < 40; ++i) w->tick (0.02);
             }
         } });
         snap->jobs.push_back ({ [] {}, "13_output", 1.0f, [] (StEqEditor& e) { e.openOutput(); } });

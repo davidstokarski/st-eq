@@ -306,6 +306,11 @@ std::unique_ptr<juce::Component> StEqProcessor::createStripView()
     return std::make_unique<steq::EqStrip> (*this);
 }
 
+st::InstanceRegistry::Card StEqProcessor::getCard() const
+{
+    return { "EQ", "M1.5 10.5C5 10.5 5.6 4 8.6 4S11.6 13 14 13S16 10.5 16.5 10.5", steq::modeNames[refs.mode.getInt()] };
+}
+
 juce::AudioProcessorEditor* StEqProcessor::createEditor()
 {
     return new StEqEditor (*this);

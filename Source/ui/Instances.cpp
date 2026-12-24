@@ -113,35 +113,191 @@ float InstanceHub::collisionFor (const st::ProcessorBase& p) const
 }
 
 //==============================================================================
-EqStrip::Power::Power (StEqProcessor& p)
-    : attachment (p.param (ids::bypass), [this] (float v) { on = v >= 0.5f; repaint(); }, &p.undoManager)
+EqStrip::EqStrip (StEqProcessor& p) : CardView (p), proc (p), spectrum (p.postAnalyzer)
 {
-    attachment.sendInitialUpdate();
-    setTooltip ("Bypass this EQ");
-    setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    // starts with the band the instance's own window has selected
+    selected = proc.uiState.getProperty ("selection").toString().upToFirstOccurrenceOf (",", false, false).getIntValue();
+    advance (0.0);
+    range.snap (range.target);
 }
 
-void EqStrip::Power::paint (juce::Graphics& g)
+juce::Array<int> EqStrip::usedBands() const
+{
+    juce::Array<int> used;
+    for (int b = 0; b < kMaxBands; ++b) if (proc.refs.readBand (b).used) used.add (b);
+    return used;
+}
+
+/** The dot sits on its band's gain; a shape without one has it on the middle line. */
+float EqStrip::dotDb (const BandParams& b) const { return st::dsp::eq::hasGain (b.shape) ? b.gain * proc.refs.gainScale.get() * 0.01f : 0.0f; }
+
+juce::Point<float> EqStrip::getPointFor (float hz, float db, juce::Rectangle<float> r) const
+{
+    return { r.getX() + r.getWidth() * st::card::positionOf (hz), r.getCentreY() - db / range.current * r.getHeight() * 0.36f };
+}
+
+bool EqStrip::advance (double dt)
+{
+    bool changed = fresh;
+    fresh = false;
+    const auto used = usedBands();
+    if (! isDragging() && ! used.contains (selected)) { selected = used.isEmpty() ? -1 : used[0]; changed = true; }
+
+    const float scale = proc.refs.gainScale.get() * 0.01f;
+    float widest = 0.0f;
+    for (int b = 0; b < kMaxBands; ++b)
+    {
+        auto& d = bands[(size_t) b];
+        const auto p = proc.refs.readBand (b);
+        float live = p.isActive() && p.isDynamic() ? proc.bandMeter (b).dynDb.load() : 0.0f;
+        if (! std::isfinite (live)) live = 0.0f;
+        if (p.used && st::dsp::eq::hasGain (p.shape)) widest = juce::jmax (widest, std::abs (p.gain * scale), std::abs (p.gain * scale + p.dynRange));
+        if (p == d.params && juce::exactlyEqual (scale, d.scale) && std::abs (live - d.live) < 0.03f) continue;
+        d.params = p;
+        d.scale = scale;
+        d.live = live;
+        changed = true;
+        if (! p.isActive()) { d.db.fill (0.0f); continue; }
+        const auto analog = st::dsp::eq::designAnalog (makeSpec (p, scale, live));
+        for (int i = 0; i <= numPoints; ++i)
+            d.db[(size_t) i] = juce::jlimit (-90.0f, 60.0f, (float) analog.magnitudeDb (st::card::hzAt ((float) i / (float) numPoints)));
+    }
+    if (! isDragging()) range.setTarget (widest <= 8.0f ? 8.0f : widest <= 14.0f ? 14.0f : 30.0f);
+    changed = range.tick (dt, 12.0f) || changed;
+    return (getMode() != Mode::small && spectrum.update (dt)) || changed;
+}
+
+void EqStrip::paintPicture (juce::Graphics& g, juce::Rectangle<float> r, Mode mode)
 {
     const auto& t = st::Theme::get();
-    st::icons::draw (g, st::icons::Icon::power, getLocalBounds().toFloat().reduced (3.0f), on ? t.warning : t.textDim.withAlpha (0.8f), 1.4f);
+    const bool small = mode == Mode::small, open = mode == Mode::open;
+    const float z = r.getCentreY();
+    // a small card's curve stays below the name
+    auto yOf = [&] (float db) { return juce::jlimit (small ? r.getY() + 23.0f : r.getY() + 4.0f, r.getBottom() + 6.0f, getPointFor (1000.0f, db, r).y); };
+    auto line = [&] (const std::function<float (int)>& db)
+    {
+        return st::card::line (numPoints, [&] (float x) { return juce::Point<float> (r.getX() + x * r.getWidth(), yOf (db (juce::roundToInt (x * (float) numPoints)))); });
+    };
+
+    if (! small)
+    {
+        st::card::grid (g, r, open);
+        const auto level = spectrum.line (r.withTrimmedTop (r.getHeight() * 0.3f));
+        g.setGradientFill (juce::ColourGradient (t.spectrum.withAlpha (0.3f), 0.0f, r.getY() + r.getHeight() * 0.3f, t.spectrum.withAlpha (0.03f), 0.0f, r.getBottom(), false));
+        g.fillPath (st::card::filled (level, r.getBottom()));
+        g.setColour (t.spectrum.withAlpha (0.4f));
+        g.strokePath (level, juce::PathStrokeType (1.0f));
+    }
+    st::paint::fadedLine (g, { r.getX(), z }, { r.getRight(), z }, juce::Colours::white.withAlpha (0.13f), 1.0f, 0.1f);
+
+    // each band's own share, then their sum in the light of the bands it passes
+    const auto used = usedBands();
+    std::array<float, (size_t) numPoints + 1> sum {};
+    juce::ColourGradient light (t.curve, r.getX(), 0.0f, t.curve, r.getRight(), 0.0f, false);
+    auto byFrequency = used;
+    std::sort (byFrequency.begin(), byFrequency.end(), [this] (int a, int b) { return bands[(size_t) a].params.freq < bands[(size_t) b].params.freq; });
+    for (int b : byFrequency)
+    {
+        const auto& d = bands[(size_t) b];
+        if (! d.params.isActive()) continue;
+        for (size_t i = 0; i < sum.size(); ++i) sum[i] += d.db[i];
+        g.setColour (bandColour (b).withAlpha (small ? 0.3f : 0.18f));
+        g.fillPath (st::card::filled (line ([&d] (int i) { return d.db[(size_t) i]; }), z));
+        light.addColour (juce::jlimit (0.002, 0.998, (double) st::card::positionOf (d.params.freq)), t.curve.interpolatedWith (bandColour (b), 0.6f));
+    }
+    g.setGradientFill (light);
+    g.strokePath (line ([&sum] (int i) { return sum[(size_t) i]; }), juce::PathStrokeType (small ? 2.0f : 2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+    if (small) return;
+    for (int i = 0; i < used.size(); ++i)
+    {
+        const int b = used[i];
+        const auto& p = bands[(size_t) b].params;
+        const auto at = getPointFor (p.freq, dotDb (p), r).withY (yOf (dotDb (p)));
+        const bool lit = open && b == selected, over = open && activeHandle() == i;
+        const float radius = lit ? 6.5f : over ? 6.0f : open ? 5.0f : 4.0f;
+        const auto dot = juce::Rectangle<float> (2.0f * radius, 2.0f * radius).withCentre (at);
+        const auto c = bandColour (b).withMultipliedAlpha (p.bypass ? 0.4f : 1.0f);
+        g.setColour (lit ? c : t.bg1);
+        g.fillEllipse (dot);
+        g.setColour (lit ? juce::Colours::white : c);
+        g.drawEllipse (dot, 2.0f);
+    }
 }
 
-void EqStrip::Power::mouseDown (const juce::MouseEvent&)
+std::vector<st::CardView::Handle> EqStrip::getHandles (juce::Rectangle<float> r) const
 {
-    attachment.setValueAsCompleteGesture (on ? 0.0f : 1.0f);
+    std::vector<Handle> handles;
+    const float perPixel = range.current / (r.getHeight() * 0.36f), z = r.getCentreY(), scale = proc.refs.gainScale.get() * 0.01f;
+    for (int b : usedBands())
+    {
+        const auto p = proc.refs.readBand (b);
+        Handle h;
+        h.area = juce::Rectangle<float> (18.0f, 18.0f).withCentre (getPointFor (p.freq, dotDb (p), r).withY (juce::jlimit (r.getY() + 4.0f, r.getBottom() + 6.0f, getPointFor (p.freq, dotDb (p), r).y)));
+        h.name = "Band " + juce::String (b + 1);
+        h.x = &proc.bandParam (b, "freq");
+        h.xValue = [r] (float x) { return st::card::hzAt ((x - r.getX()) / r.getWidth()); };
+        if (st::dsp::eq::hasGain (p.shape) && std::abs (scale) > 0.05f)
+        {
+            h.y = &proc.bandParam (b, "gain");
+            h.yValue = [z, perPixel, scale] (float y) { return (z - y) * perPixel / scale; };
+        }
+        h.press = [this, b] { const_cast<EqStrip*> (this)->selected = b; };
+        handles.push_back (std::move (h));
+    }
+    return handles;
 }
 
-EqStrip::EqStrip (StEqProcessor& p) : display (p, true), power (p)
+st::CardView::Heading EqStrip::getHeading() const
 {
-    addAndMakeVisible (display);
-    addAndMakeVisible (power);
+    const auto used = usedBands();
+    auto* self = const_cast<EqStrip*> (this);
+    if (selected < 0 || ! used.contains (selected))
+        return { "Add Band", {}, st::Theme::get().curve, [self] { self->selected = self->proc.addBand (Shape::bell, 1000.0f, 0.0f, 1.0f); } };
+    const auto p = proc.refs.readBand (selected);
+    return { shapeNames[(int) p.shape], juce::String (used.indexOf (selected) + 1) + " of " + juce::String (used.size()), bandColour (selected), [self] { self->showShapeMenu(); } };
 }
 
-void EqStrip::resized()
+std::vector<st::CardView::KnobSpec> EqStrip::getKnobs() const
 {
-    display.setBounds (getLocalBounds());
-    power.setBounds (3, 3, 20, 20);
+    if (selected < 0) return { { &proc.param (ids::outGain), "Output", {}, true, {} } };
+    const auto p = proc.refs.readBand (selected);
+    std::vector<KnobSpec> k { { &proc.bandParam (selected, "freq"), "Freq", {}, false, st::card::hzText } };
+    if (st::dsp::eq::hasGain (p.shape)) k.push_back ({ &proc.bandParam (selected, "gain"), "Gain", {}, true, [] (float v) { return st::card::signedText (v); } });
+    else if (p.shape == Shape::lowCut || p.shape == Shape::highCut) k.push_back ({ &proc.bandParam (selected, "slope"), "Slope", {}, false, {} });
+    if (st::dsp::eq::hasQ (p.shape)) k.push_back ({ &proc.bandParam (selected, "q"), "Q", {}, false, [] (float v) { return juce::String (v, 2); } });
+    return k;
+}
+
+void EqStrip::showShapeMenu()
+{
+    if (selected < 0) return;
+    juce::PopupMenu m;
+    const int band = selected, now = (int) proc.refs.readBand (band).shape;
+    auto item = [this, band] (const juce::String& text, std::function<void (EqStrip&)> run)
+    {
+        return juce::PopupMenu::Item (text).setAction ([safe = juce::Component::SafePointer<EqStrip> (this), run = std::move (run), band]
+        {
+            if (safe != nullptr && safe->proc.refs.readBand (band).used) run (*safe);
+        });
+    };
+    for (int i = 0; i < shapeNames.size(); ++i)
+        m.addItem (item (shapeNames[i], [band, i] (EqStrip& s) { s.proc.setBandValue (band, "shape", (float) i); }).setTicked (i == now));
+    m.addSeparator();
+    const bool off = proc.refs.readBand (band).bypass;
+    m.addItem (item (off ? "Turn Band On" : "Bypass Band", [band, off] (EqStrip& s) { s.proc.setBandValue (band, "bypass", off ? 0.0f : 1.0f); }));
+    m.addItem (item ("Remove Band", [band] (EqStrip& s) { s.proc.removeBand (band); }));
+    st::showMenu (m, this, {}, true);
+}
+
+void EqStrip::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    const auto r = pictureArea();
+    if (getMode() != Mode::open || ! r.contains (e.position) || activeHandle() >= 0) return;
+    for (auto& h : getHandlesNow()) if (h.area.expanded (3.0f).contains (e.position)) return;
+    const float db = (r.getCentreY() - e.position.y) / (r.getHeight() * 0.36f) * range.current;
+    if (const int b = proc.addBand (Shape::bell, st::card::hzAt ((e.position.x - r.getX()) / r.getWidth()), juce::jlimit (-30.0f, 30.0f, db), 1.0f); b >= 0) selected = b;
+    tick (0.0);
 }
 
 } // namespace steq
