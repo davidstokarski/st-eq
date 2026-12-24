@@ -1711,6 +1711,9 @@ static void testInstancesAndOutput (StEqProcessor& p)
         check (std::abs (plain (freq, "A4") - 440.0f) < 0.5f, "freq 'A4' = 440 Hz");
         check (std::abs (plain (freq, "C#3+13") - 140.0f) < 1.5f, "freq 'C#3+13' (" + juce::String (plain (freq, "C#3+13"), 1) + ")");
         check (std::abs (plain (freq, "1.5k") - 1500.0f) < 1.0f, "freq '1.5k'");
+        auto& q = p.param (ids::band (0, "q"));
+        check (std::abs (plain (q, "1,5") - 1.5f) < 0.01f && std::abs (plain (q, "0.7") - 0.7f) < 0.01f && std::abs (plain (gain, "-3,5") + 3.5f) < 0.02f
+               && std::abs (plain (freq, "1,5 kHz") - 1500.0f) < 1.0f && std::abs (plain (freq, "1,200 Hz") - 1200.0f) < 1.0f, "typed values take a decimal comma");
         check (st::Knob::doubleClickEntersValue(), "ST EQ knobs: double-click types a value");
     }
 

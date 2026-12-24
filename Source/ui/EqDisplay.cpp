@@ -2550,7 +2550,7 @@ void EqDisplay::commitEntry (bool moveNext)
         proc.setBandValue (b, "gain", juce::jlimit (-30.0f, 30.0f, st::params::parseDb (text)));   // also "2x", "50%"
     else
     {
-        const float q = text.retainCharacters (".0123456789").getFloatValue();
+        const float q = st::params::plainNumbers (text).retainCharacters (".0123456789").getFloatValue();
         if (q > 0.0f) proc.setBandValue (b, "q", juce::jlimit (0.025f, 40.0f, q));
     }
     if (moveNext)

@@ -110,7 +110,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
 
     auto qAttributes = juce::AudioParameterFloatAttributes()
         .withStringFromValueFunction ([] (float v, int) { return juce::String (v, v < 1.0f ? 3 : 2); })
-        .withValueFromStringFunction ([] (const juce::String& s) { return s.retainCharacters ("-.0123456789").getFloatValue(); });
+        .withValueFromStringFunction ([] (const juce::String& s) { return plainNumbers (s).retainCharacters ("-.0123456789").getFloatValue(); });
 
     for (int b = 0; b < kMaxBands; ++b)
     {
