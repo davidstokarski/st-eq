@@ -14,11 +14,13 @@ macOS (Apple Silicon + Intel), VST3 for Windows and Linux. Built on [st-shell](h
 
 On macOS:
 
-1. Copy `ST EQ.vst3` to `~/Library/Audio/Plug-Ins/VST3/` and `ST EQ.component` to `~/Library/Audio/Plug-Ins/Components/`
+1. Copy `ST EQ.vst3` to `~/Library/Audio/Plug-Ins/VST3/` and `ST EQ.component` to `~/Library/Audio/Plug-Ins/Components/`.
+   The same folders in `/Library`, for every user of the Mac, work too.
 2. The builds are ad-hoc signed (not notarised). If macOS blocks them, run once:
    ```bash
-   xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/"ST EQ.vst3" ~/Library/Audio/Plug-Ins/Components/"ST EQ.component"
+   sudo find /Library/Audio/Plug-Ins ~/Library/Audio/Plug-Ins -name "ST EQ.*" -exec xattr -dr com.apple.quarantine {} +
    ```
+   It asks for your Mac password, which stays invisible while you type.
 3. Restart your DAW.
 
 On Windows (64-bit, VST3), extract the zip and run `Install.cmd`, or copy `ST EQ.vst3` to
