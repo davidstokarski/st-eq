@@ -2127,7 +2127,8 @@ static void testStoredPictures (StEqProcessor& p)
     d.setTriggerBar (-1, 0.0f);                                            same ("hiding the trigger range");
     d.setDisplayRange (3);                                                 same ("a fixed scale");
     d.setAutoRange();                                                      same ("the automatic scale");
-    auto settings = d.getAnalyzer();
+    const auto usual = d.getAnalyzer();
+    auto settings = usual;
     settings.rangeIndex = settings.rangeIndex == 0 ? 1 : 0;
     d.setAnalyzer (settings);                                              same ("another analyser range");
     setParam (p, ids::band (2, "place"), 1.0f);                            same ("a band on one channel");
@@ -2140,6 +2141,13 @@ static void testStoredPictures (StEqProcessor& p)
     d.setView (EqDisplay::View::front);                                    same ("the front view again");
     p.removeBand (3);                                                      same ("removing a band");
     d.setSelection ({}, -1);                                               same ("selecting nothing");
+
+    // the parts after this one expect the processor as they found it
+    d.setAnalyzer (usual);
+    ed.reset();
+    clearBands (p);
+    p.presets.loadPreset (0);
+    for (auto* key : { "selection", "view3d", "camYaw", "camPitch" }) p.uiState.removeProperty (key, nullptr);
 }
 
 int runStateCompat (int& numChecks);   // StateCompat.cpp
