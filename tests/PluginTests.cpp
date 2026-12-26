@@ -3,6 +3,7 @@
 #include "PluginEditor.h"
 #include <st_shell/testing/st_cards.h>
 #include <st_shell/testing/st_gestures.h>
+#include <st_shell/testing/st_load.h>
 #include <st_shell/testing/st_test_app.h>
 #if JUCE_MAC
  #include <AudioToolbox/AudioToolbox.h>
@@ -2463,11 +2464,80 @@ juce::JUCEApplicationBase* createSnapshotApp() { return new SnapshotApp(); }
 
 int runVideoRender (int argc, char** argv);   // VideoRender.cpp
 
+/** --load: processor time with the window closed and open, silent and playing (what a DAW's meter shows). */
+static int runLoad (const juce::StringArray& args)
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    StEqProcessor p;
+    p.setPlayConfigDetails (2, 2, 48000.0, 512);
+    p.prepareToPlay (48000.0, 512);
+    st::LoadTest load (p);
+    if (args.contains ("--seconds")) load.measureSeconds = args[args.indexOf ("--seconds") + 1].getDoubleValue();
+    if (args.contains ("--scale")) load.windowScale = args[args.indexOf ("--scale") + 1].getFloatValue();
+
+    auto view = [&p] (EqDisplay::View v)
+    {
+        setParam (p, ids::mode3d, 1.0f);
+        p.uiState.setProperty ("view3d", (int) v, nullptr);
+    };
+    auto select = [&p] (int b)
+    {
+        p.uiState.setProperty ("selection", b < 0 ? juce::String() : juce::String (b), nullptr);
+        p.uiState.setProperty ("primary", b, nullptr);
+        p.uiState.setProperty ("dynExpanded", false, nullptr);
+    };
+
+    // parts, to look at one alone: --only closed,open,bands,selected,views
+    const auto only = juce::StringArray::fromTokens (args.contains ("--only") ? args[args.indexOf ("--only") + 1] : juce::String(), ",", "");
+    auto part = [&only] (const char* name) { return only.isEmpty() || only.contains (name); };
+    auto addBands = [&p] { for (int b = 0; b < 6; ++b) p.addBand (b == 0 ? Shape::lowCut : b == 5 ? Shape::highShelf : Shape::bell, 40.0f * std::pow (2.7f, (float) b), (b % 2 ? 4.0f : -3.0f), 1.0f, 2); };
+
+    std::cout << "Load, percent of one core" << std::endl;
+    view (EqDisplay::View::front);
+    select (-1);
+    if (part ("closed")) load.run ("no bands, window closed, playing", false, true);
+    if (part ("open"))
+    {
+        load.run ("no bands, window open, playing", true, true);
+        load.run ("no bands, window open, silent", true, false);
+        load.close();
+    }
+    addBands();
+    if (part ("closed")) load.run ("6 bands, window closed, playing", false, true);
+    if (part ("bands"))
+    {
+        load.run ("6 bands, window open, playing", true, true);
+        load.run ("6 bands, window open, silent", true, false);
+        load.close();
+    }
+    select (2);
+    if (part ("selected"))
+    {
+        load.run ("6 bands, one selected, playing", true, true);
+        load.run ("6 bands, one selected, silent", true, false);
+        load.close();
+    }
+    setParam (p, ids::band (2, "dyn_range"), -6.0f);
+    setParam (p, ids::band (3, "dyn_range"), -6.0f);
+    if (part ("selected")) load.run ("6 bands (2 dynamic), one selected, playing", true, true);
+    load.close();
+    for (auto [v, name] : { std::pair { EqDisplay::View::threeD, "3D view" }, std::pair { EqDisplay::View::top, "Top view" } })
+        if (part ("views"))
+        {
+            view (v);
+            load.run (juce::String (name) + ", one selected, playing", true, true);
+            load.close();
+        }
+    return 0;
+}
+
 int main (int argc, char** argv)
 {
     juce::StringArray args (argv + 1, argc - 1);
     if (args.contains ("--video"))
         return runVideoRender (argc, argv);
+    if (args.contains ("--load"))
+        return runLoad (args);
     if (args.contains ("--state-compat"))
     {
         juce::ScopedJuceInitialiser_GUI gui;

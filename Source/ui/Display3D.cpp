@@ -398,6 +398,7 @@ void EqDisplay::drawBox3D (juce::Graphics& g)
 
 void EqDisplay::paint3D (juce::Graphics& g, bool backdrop)
 {
+    ST_PROFILE_SCOPE ("EqDisplay::paint3D");
     const auto& t = st::Theme::get();
     const float range = displayRange;
     auto P = [this] (float hz, float db, float w) { return project (hz, db, w); };
@@ -635,6 +636,7 @@ void EqDisplay::paint3D (juce::Graphics& g, bool backdrop)
 
 void EqDisplay::paintTop (juce::Graphics& g)
 {
+    ST_PROFILE_SCOPE ("EqDisplay::paintTop");
     const auto& t = st::Theme::get();
     const auto area = topArea();
     const float range = displayRange;

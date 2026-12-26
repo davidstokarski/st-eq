@@ -566,6 +566,7 @@ void EqDisplay::computeBandCurve (int b, Curve& c)
 
 void EqDisplay::rebuildCurves()
 {
+    ST_PROFILE_SCOPE ("EqDisplay::rebuildCurves");
     bool hasMS = false, hasLR = false;
     for (int b = 0; b < kMaxBands; ++b)
     {
@@ -611,6 +612,7 @@ void EqDisplay::rebuildCurves()
 //==============================================================================
 void EqDisplay::frame (double dt)
 {
+    ST_PROFILE_SCOPE ("EqDisplay::frame");
     bool changed = readParameters();
     bool layersChanged = changed, liveChanged = false;   // live gains only move the total curve, not the bands' layer
     if (proc.refs.is3D() != mode3d)
@@ -705,7 +707,7 @@ void EqDisplay::frame (double dt)
     if (layersChanged) changed = true;
     if (layersChanged) curveLayer = {};
 
-    if (onFrame) onFrame (dt);
+    { ST_PROFILE_SCOPE ("  editor's onFrame"); if (onFrame) onFrame (dt); }
 
     sinceRepaint += dt;
     if (changed || drag != Drag::none || sinceRepaint > 0.5)
@@ -718,6 +720,7 @@ void EqDisplay::frame (double dt)
 //==============================================================================
 void EqDisplay::rebuildLayers (float ps)
 {
+    ST_PROFILE_SCOPE ("EqDisplay::rebuildLayers");
     const int w = juce::roundToInt ((float) getWidth() * ps), h = juce::roundToInt ((float) getHeight() * ps);
     if (w <= 0 || h <= 0) return;
 
@@ -741,6 +744,7 @@ void EqDisplay::rebuildLayers (float ps)
 
 void EqDisplay::paint (juce::Graphics& g)
 {
+    ST_PROFILE_SCOPE ("EqDisplay::paint");
     const float ps = juce::jmax (1.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
     if (curvesDirty) { rebuildCurves(); curveLayer = {}; }
 
@@ -869,6 +873,7 @@ void EqDisplay::setFrost (const juce::Path& outline, float alpha)
 
 void EqDisplay::paintFrost (juce::Graphics& g)
 {
+    ST_PROFILE_SCOPE ("EqDisplay::paintFrost");
     if (frostAlpha < 0.01f || frostOutline.isEmpty()) return;
 
     // Re-render what lies under the island at quarter resolution, blur it and draw it back inside the outline.
@@ -905,9 +910,10 @@ void EqDisplay::paintFrost (juce::Graphics& g)
             else if (getView() == View::threeD) paint3D (fg, true);
             else paintTop (fg);
         }
-        boxBlur (frostImage, radius, passes);
+        { ST_PROFILE_SCOPE ("  frost: blur"); boxBlur (frostImage, radius, passes); }
     }
 
+    ST_PROFILE_SCOPE ("  frost: draw");
     g.saveState();
     g.reduceClipRegion (frostOutline);
     g.setOpacity (frostAlpha);
@@ -978,6 +984,7 @@ void EqDisplay::paintGrid (juce::Graphics& g)
 
 void EqDisplay::paintSpectrum (juce::Graphics& g, bool threads)
 {
+    ST_PROFILE_SCOPE ("EqDisplay::paintSpectrum");
     const auto& t = st::Theme::get();
     const float range = AnalyzerSettings::ranges[analyzer.rangeIndex];
     auto area = juce::Rectangle<float> (plot.getX(), analyzerY (0.0f), plot.getWidth(), analyzerY (-range) - analyzerY (0.0f));
@@ -1226,6 +1233,7 @@ juce::ColourGradient EqDisplay::curveTint (float alpha) const
 
 void EqDisplay::paintTotals (juce::Graphics& g)
 {
+    ST_PROFILE_SCOPE ("EqDisplay::paintTotals");
     // the total curve is what you hear (live dynamic gains included): warm white, tinted by the bands it passes
     const float r = displayRange;
     auto yAt = [&] (int k, int i) { return yForDb (juce::jlimit (-r * 6.0f, r * 2.0f, totals[(size_t) k][(size_t) i])); };
@@ -1324,6 +1332,7 @@ void EqDisplay::paintDynHandles (juce::Graphics& g)
 
 void EqDisplay::paintDots (juce::Graphics& g)
 {
+    ST_PROFILE_SCOPE ("EqDisplay::paintDots");
     for (int pass = 0; pass < 2; ++pass)
         for (int b = 0; b < kMaxBands; ++b)
         {
@@ -1502,6 +1511,7 @@ void EqDisplay::paintReadout (juce::Graphics& g)
 
 void EqDisplay::paintMeter (juce::Graphics& g)
 {
+    ST_PROFILE_SCOPE ("EqDisplay::paintMeter");
     const auto& t = st::Theme::get();
     auto area = meterArea;
 
