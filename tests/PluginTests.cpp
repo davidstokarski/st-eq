@@ -2106,9 +2106,13 @@ static void testStoredPictures (StEqProcessor& p)
                     if (diff > most) { most = diff; where = { x, y }; }
                 }
         check (count == 0, "kept pictures are up to date after: " + after + " (" + juce::String (count) + " values differ, at most by " + juce::String (most) + " at " + where.toString() + ")");
+        for (int i = 0; i < 4; ++i) { d.advanceFrame (1.0 / 30.0); picture(); }   // kept again before the next change: otherwise one that goes unnoticed would not show
     };
 
-    for (int i = 0; i < 900; ++i) d.advanceFrame (1.0 / 30.0);   // the meter's peak marks have come down from what played before
+    // the meter's peak marks come down from what played before: they stay for 1.5 s of real time and then fall by the frames
+    d.advanceFrame (1.0 / 30.0);
+    juce::Thread::sleep (1600);
+    for (int i = 0; i < 300; ++i) d.advanceFrame (1.0 / 30.0);
     same ("opening");
     d.setSelection ({ 1 }, 1);                                             same ("selecting a band");
     setParam (p, ids::band (1, "gain"), 7.0f);                             same ("a gain");
