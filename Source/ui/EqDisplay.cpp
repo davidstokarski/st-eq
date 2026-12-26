@@ -1050,20 +1050,13 @@ void EqDisplay::paintGrid (juce::Graphics& g)
     }
 }
 
-/** Straight pieces through the points, leaving out those closer than `apart` pixels to the one before. */
-static juce::Path pathThrough (const std::vector<juce::Point<float>>& points, float apart)
+static juce::Path pathThrough (const std::vector<juce::Point<float>>& points)
 {
     juce::Path p;
     if (points.empty()) return p;
     p.preallocateSpace ((int) points.size() * 3 + 12);
     p.startNewSubPath (points.front());
-    float lastX = points.front().x;
-    for (size_t i = 1; i < points.size(); ++i)
-    {
-        if (points[i].x - lastX < apart) continue;
-        p.lineTo (points[i]);
-        lastX = points[i].x;
-    }
+    for (size_t i = 1; i < points.size(); ++i) p.lineTo (points[i]);
     return p;
 }
 
@@ -1078,11 +1071,11 @@ void EqDisplay::paintSpectrum (juce::Graphics& g, bool threads)
     g.reduceClipRegion (plot.withBottom (plot.getBottom() - 18.0f).withRight (juce::jmin (plot.getRight(), xForHz ((float) (sampleRate * 0.5) * 0.985f))).toNearestInt());
 
     // The line as points; a small blurred picture (no threads) needs fewer of them.
-    const float apart = threads ? 0.0f : 3.0f;
+    const float tolerance = threads ? 0.25f : 1.5f;
     auto lineOf = [&] (const st::SpectrumAnalyzer& a)
     {
-        a.createOutline (area, -range, 0.0f, minHz, maxHz, outline);
-        return pathThrough (outline, apart);
+        a.createOutline (area, -range, 0.0f, minHz, maxHz, outline, tolerance);
+        return pathThrough (outline);
     };
     auto closed = [&area] (juce::Path p, const std::vector<juce::Point<float>>& points)
     {
@@ -1114,10 +1107,11 @@ void EqDisplay::paintSpectrum (juce::Graphics& g, bool threads)
         g.strokePath (line, juce::PathStrokeType (1.0f, juce::PathStrokeType::beveled));
         if (threads && ! compact)
         {
-            // each thread is the same line, a little lower and flatter
-            // (thinned out to a point every 1.5 px: they are faint, and five full outlines would cost more than everything else here)
+            // each thread is the same line, a little lower and flatter (and a little less exact: they are faint, and five of them
+            // cost more than everything else here)
             static constexpr float alphas[] = { 0.22f, 0.16f, 0.11f, 0.07f, 0.04f };
-            const auto thin = pathThrough (outline, 1.5f);
+            st::SpectrumAnalyzer::thinOut (outline, 0.3f);
+            const auto thin = pathThrough (outline);
             for (int k = 0; k < 5; ++k)
             {
                 const float squash = 1.0f - 0.035f * (float) (k + 1);
