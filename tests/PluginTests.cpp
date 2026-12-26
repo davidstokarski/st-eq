@@ -2056,9 +2056,96 @@ static void testUiMonkey (StEqProcessor& p)
     clearBands (p);
 }
 
+/** The display keeps pictures of what stands still. Whatever changes, it must look as if everything were drawn anew. */
+static void testStoredPictures (StEqProcessor& p)
+{
+    std::cout << "Stored pictures of the display\n";
+    clearBands (p);
+    p.presets.loadPreset (0);
+    p.uiState.setProperty ("selection", "", nullptr);
+    setParam (p, ids::mode3d, 1.0f);
+    p.uiState.setProperty ("view3d", (int) EqDisplay::View::front, nullptr);
+    for (int b = 0; b < 4; ++b) p.addBand (b == 0 ? Shape::lowCut : Shape::bell, 60.0f * std::pow (4.0f, (float) b), b % 2 ? 4.0f : -3.0f, 1.0f, 2);
+    juce::AudioBuffer<float> silence (2, 512);
+    juce::MidiBuffer midi;
+    for (int i = 0; i < 400; ++i) { silence.clear(); p.processBlock (silence, midi); }
+
+    std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+    ed->setSize (StEqEditor::designWidth, StEqEditor::designHeight);
+    auto& d = dynamic_cast<StEqEditor*> (ed.get())->getDisplay();
+    MouseSim m { d, {} };
+    auto& meter = const_cast<BandMeter&> (p.bandMeter (1));   // (nothing plays here)
+    auto picture = [&d]
+    {
+        juce::Image img (juce::Image::ARGB, d.getWidth(), d.getHeight(), true);   // (drawn by the system, like the kept ones)
+        juce::Graphics g (img);
+        d.paintEntireComponent (g, true);
+        return img;
+    };
+    auto same = [&] (const juce::String& after)
+    {
+        // as in a window: a picture every few frames while things move, then they stand still
+        for (int i = 0; i < 72; ++i)
+        {
+            d.advanceFrame (1.0 / 30.0);
+            if (i % 6 == 0 || i > 69) picture();
+        }
+        const auto kept = picture();
+        d.resized();                       // drops everything that was kept
+        d.advanceFrame (1.0 / 1000.0);
+        const auto anew = picture();
+        const juce::Image::BitmapData a (kept, juce::Image::BitmapData::readOnly), b (anew, juce::Image::BitmapData::readOnly);
+        int most = 0, count = 0;
+        juce::Point<int> where;
+        for (int y = 0; y < a.height; ++y)
+            for (int x = 0; x < a.width; ++x)
+                for (int c = 0; c < 4; ++c)
+                {
+                    const int diff = std::abs ((int) a.getPixelPointer (x, y)[c] - (int) b.getPixelPointer (x, y)[c]);
+                    if (diff > 10) ++count;
+                    if (diff > most) { most = diff; where = { x, y }; }
+                }
+        check (count == 0, "kept pictures are up to date after: " + after + " (" + juce::String (count) + " values differ, at most by " + juce::String (most) + " at " + where.toString() + ")");
+    };
+
+    same ("opening");
+    d.setSelection ({ 1 }, 1);                                             same ("selecting a band");
+    setParam (p, ids::band (1, "gain"), 7.0f);                             same ("a gain");
+    setParam (p, ids::band (3, "freq"), 9000.0f);                          same ("a frequency of another band");
+    setParam (p, ids::band (2, "bypass"), 1.0f);                           same ("bypassing a band");
+    setParam (p, ids::band (2, "bypass"), 0.0f);
+    p.soloBand = 3;                                                        same ("listening to a band");
+    p.soloBand = -1;                                                       same ("listening no more");
+    d.mouseMove (m.ev (d.dotPosition (3), {}));                                          same ("pointing at a dot");
+    d.mouseMove (m.ev ({ 200.0f, (float) d.getHeight() * 0.3f }, {}));                             same ("pointing elsewhere");
+    setParam (p, ids::band (1, "dyn_range"), -6.0f);                       same ("a dynamic range");
+    meter.dynDb = -3.0f;                                                  same ("a dynamic band at work");
+    meter.dynDb = 0.0f;                                                    same ("a dynamic band at rest");
+    setParam (p, ids::band (1, "dyn_trig"), 1.0f);
+    d.setTriggerBar (1, 200.0f);                                           same ("showing the trigger range");
+    setParam (p, ids::band (1, "dyn_lo"), 900.0f);                         same ("moving the trigger range");
+    d.setTriggerBar (-1, 0.0f);                                            same ("hiding the trigger range");
+    d.setDisplayRange (3);                                                 same ("a fixed scale");
+    d.setAutoRange();                                                      same ("the automatic scale");
+    auto settings = d.getAnalyzer();
+    settings.rangeIndex = settings.rangeIndex == 0 ? 1 : 0;
+    d.setAnalyzer (settings);                                              same ("another analyser range");
+    setParam (p, ids::band (2, "place"), 1.0f);                            same ("a band on one channel");
+    d.setPiano (true);                                                     same ("the keyboard");
+    d.setPiano (false);                                                    same ("no keyboard");
+    d.setView (EqDisplay::View::threeD);                                   same ("the 3D view");
+    d.setCameraAngles (0.4f, 0.6f);                                        same ("turning the camera");
+    d.setView (EqDisplay::View::top);                                      same ("the Top view");
+    setParam (p, ids::band (1, "gain"), -5.0f);                            same ("a gain in the Top view");
+    d.setView (EqDisplay::View::front);                                    same ("the front view again");
+    p.removeBand (3);                                                      same ("removing a band");
+    d.setSelection ({}, -1);                                               same ("selecting nothing");
+}
+
 int runStateCompat (int& numChecks);   // StateCompat.cpp
 
-static int runTests()
+/** All tests, or the parts named (--only responses,display3d): parts can run side by side. */
+static int runTests (const juce::StringArray& only)
 {
     juce::ScopedJuceInitialiser_GUI gui;
     auto proc = std::make_unique<StEqProcessor>();
@@ -2066,28 +2153,31 @@ static int runTests()
     p.setPlayConfigDetails (2, 2, 48000.0, 512);
     p.prepareToPlay (48000.0, 512);
 
-    testResponses (p);
-    testDynamics (p);
-    testSpectral (p);
-    testResponseSweep (p);
-    testAutomationClicks (p);
-    testDepth (p);
-    testStateNewParams (p);
-    testStress (p);
-    testState (p);
-    testCpu (p);
-    testInteraction (p);
-    testIsland (p);
-    testDisplay3D (p);
-    testMode3dDefaults();
-    testInstancesAndOutput (p);
-    testUiMonkey (p);
-    failures += runStateCompat (checks);
+    auto part = [&only] (const char* name) { return only.isEmpty() || only.contains (name); };
+    if (part ("responses"))    testResponses (p);
+    if (part ("dynamics"))     testDynamics (p);
+    if (part ("spectral"))     testSpectral (p);
+    if (part ("sweep"))        testResponseSweep (p);
+    if (part ("automation"))   testAutomationClicks (p);
+    if (part ("depth"))        testDepth (p);
+    if (part ("newparams"))    testStateNewParams (p);
+    if (part ("stress"))       testStress (p);
+    if (part ("state"))        testState (p);
+    if (part ("cpu"))          testCpu (p);
+    if (part ("interaction"))  testInteraction (p);
+    if (part ("island"))       testIsland (p);
+    if (part ("display3d"))    testDisplay3D (p);
+    if (part ("mode3d"))       testMode3dDefaults();
+    if (part ("pictures"))     testStoredPictures (p);
+    if (part ("instances"))    testInstancesAndOutput (p);
+    if (part ("monkey"))       testUiMonkey (p);
+    if (part ("statecompat"))  failures += runStateCompat (checks);
    #if JUCE_MAC
-    testCrossPlugin (p);
+    if (part ("crossplugin"))  testCrossPlugin (p);
    #endif
 
     // UI: full-editor repaint cost at 2x (retina) with 12 bands, analyser and a selection
+    if (part ("repaint"))
     {
         clearBands (p);
         for (int b = 0; b < 12; ++b) p.addBand ((Shape) (b % 6), 40.0f * std::pow (1.7f, (float) b), (b % 2 ? 4.0f : -3.0f), 1.0f, 3);
@@ -2550,5 +2640,5 @@ int main (int argc, char** argv)
         juce::JUCEApplicationBase::createInstance = &createSnapshotApp;
         return st::runTestApp (argc, argv);
     }
-    return runTests();
+    return runTests (juce::StringArray::fromTokens (args.contains ("--only") ? args[args.indexOf ("--only") + 1] : juce::String(), ",", ""));
 }

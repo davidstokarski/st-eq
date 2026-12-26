@@ -413,7 +413,6 @@ void EqDisplay::paint3D (juce::Graphics& g, bool backdrop)
     const float range = displayRange;
     auto P = [this] (float hz, float db, float w) { return project (hz, db, w); };
     auto clampDb = [range] (float db) { return juce::jlimit (-range, range * 1.2f, db); };
-    auto line = [&g] (juce::Point<float> a, juce::Point<float> b, float width = 1.0f) { g.drawLine ({ a, b }, width); };
     const juce::Colour ice (0xffa9dcee);   // the analyser waterfall
 
     g.saveState();
