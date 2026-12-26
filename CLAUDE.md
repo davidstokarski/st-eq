@@ -64,7 +64,13 @@ Plugin-specific notes:
   reference audio captured from the released 0.1.0 / 0.1.1 binaries (`tests/fixtures/`, see its README). New parameters
   go at the end with `ParameterID { id, 2 }` and a default that leaves the sound alone; the editor must not write
   parameters when it opens; never reuse a uiState key. Capture fixtures for each new release.
-- Verify: `StEqPluginTests` (responses per mode vs analog, latency, dynamics, stress, state, CPU, UI paint cost),
+- What moves with the sound is drawn anew in each frame: the spectrum, the meter, the total curve while a dynamic band is at
+  work. Everything else is kept as pictures (`paintGridLayer`, `paintCurveLayer`: bands, total curve, handles, dots; the frost keeps
+  what is under and over the spectrum). Anything new drawn there must drop its picture when it changes (`dropCurveLayer`,
+  `gridDirty`) and gets a line in `testStoredPictures`. With silence nothing is drawn. The 3D views move ~30 times a second.
+- Processor time as a DAW shows it: `StEqPluginTests --load` (parts: `--only closed,open,bands,selected,views`; `--playing`).
+- Verify: `StEqPluginTests` (responses per mode vs analog, latency, dynamics, stress, state, CPU, UI paint cost; parts by name to run
+  side by side: `--only pictures,interaction`, names in `runTests`),
   `StEqPluginTests --snapshot <dir>` (look at the PNGs), `auval -v aufx Steq StAu`.
 - Website videos: `StEqPluginTests --video <dir> [scene ...]` (`tests/VideoRender.cpp`, on the shell's
   `st_shell/testing/st_video.h`) renders the use-case clips (needs ffmpeg): a synthesized mix plays through the
