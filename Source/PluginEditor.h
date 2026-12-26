@@ -56,7 +56,7 @@ private:
     int panelCount = -1;
 
     void layout (juce::Rectangle<int> body) override;
-    void paintBackground (juce::Graphics&, juce::Rectangle<int>) override;
+    void paintBackdropDetail (juce::Graphics&, juce::Rectangle<int>) override;
     void updatePanel();
     void animate (double dt);
     float targetPanelX() const, minPanelX() const, maxPanelX() const;   // the island's middle

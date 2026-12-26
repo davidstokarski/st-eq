@@ -133,7 +133,7 @@ public:
         "bypass", "solo" or "remove" (tests / tooling). */
     juce::Rectangle<float> getReadoutPart (int band, const juce::String& part) const;
     /** Shows the free trigger range bar of `band` at local y (band < 0 hides it). */
-    void setTriggerBar (int band, float y) { triggerBand = band; triggerBarY = y; repaint(); }
+    void setTriggerBar (int band, float y);
     /** Frosted glass under the band island: inside `outline` (local coordinates) the display is drawn blurred,
         together with what lies behind it (`paintBackdrop`, in local coordinates), faded in by `alpha`. */
     void setFrost (const juce::Path& outline, float alpha);
@@ -198,9 +198,20 @@ private:
     int totalsCount = 1;            // 1 = single stereo curve, 2 = two channel curves
     juce::String totalsLabels[2];
     bool curvesDirty = true;
+    // Pictures of what stands still: the grid (under the spectrum) and everything over the spectrum. While something in
+    // them changes from frame to frame they are drawn directly; the picture is made once they stayed the same for a frame.
     juce::Image curveLayer, gridLayer;
     float layerScale = 0.0f;
     bool gridDirty = true;
+    bool gridSettled = false, curvesSettled = false;   // drawn once as they are now
+    bool layerHasTop = false;                          // the total curve and the dots are in curveLayer too
+    double sinceLive = 10.0;                           // seconds since a dynamic band last moved the total curve
+    int gridVersion = 0, totalsVersion = 0;
+    void dropCurveLayer() { curveLayer = {}; curvesSettled = false; }
+    /** The part of the display that moves with the sound (all but the strip under the header). */
+    juce::Rectangle<int> movingArea() const noexcept { return getLocalBounds().withTrimmedTop (compact ? 0 : (int) plot.getY()); }
+    juce::Rectangle<int> meterStrip() const noexcept { return getLocalBounds().withTrimmedTop ((int) plot.getY()).withLeft ((int) meterArea.getX() - 10); }
+    std::vector<juce::Point<float>> outline;           // the spectrum as it is being drawn
 
     // --- animation ---------------------------------------------------------------------------------
     std::array<st::Animated, kMaxBands> hoverAmt, selectAmt;
@@ -285,6 +296,7 @@ private:
         bool unproject (juce::Point<float> r, float Z, float& X, float& Y) const noexcept;
     };
     mutable Camera camera;
+    bool cameraHeld = false;
     const Camera& getCamera() const noexcept;
     juce::Point<float> projectUnit (float u, float v, float depth) const noexcept;   // u: 0..1 frequency, v: -1..1 gain
     /** 3D: the (frequency, dB) on the vertical plane at a depth under a screen point. */
@@ -297,7 +309,7 @@ private:
     static constexpr int kWaterfall = 32, kWaterfall3D = 14;   // history kept; slices the 3D view shows (Top shows all)
     std::array<std::vector<float>, kWaterfall> waterfall;
     std::vector<float> waterfallHz, preHz;
-    int waterfallHead = 0, waterfallCount = 0;
+    int waterfallHead = 0, waterfallCount = 0, waterfallStill = 0;   // still: the newest slices that all look the same
     double waterfallClock = 0.0;
     bool pushWaterfall (double dt);
     juce::Rectangle<float> topArea() const noexcept;
@@ -310,6 +322,7 @@ private:
     /** Screen point for a click in the 3D / Top view, as the same band would sit in the Front view (+ its depth). */
     juce::Point<float> frontPointFor (juce::Point<float>, float& depth) const;
     void paint3D (juce::Graphics&, bool backdrop = false);   // backdrop: the small blurred copy under the island
+    void paintLabels3D (juce::Graphics&);
     void paintBox3D (juce::Graphics&) const;
     void drawBox3D (juce::Graphics&);
     juce::Image boxLayer;               // the 3D view's floor, walls and grid, kept while camera and scale stand still
@@ -330,7 +343,9 @@ private:
     bool readParameters();
     void rebuildCurves();
     void computeBandCurve (int band, Curve&);
-    void rebuildLayers (float pixelScale);
+    void paintGridLayer (juce::Graphics&, float pixelScale);
+    void paintCurveLayer (juce::Graphics&, float pixelScale);
+    void paintOverCurves (juce::Graphics&);   // the total curve, handles and dots
     void paintGrid (juce::Graphics&);
     void paintCurves (juce::Graphics&);   // the bands (cached layer)
     void paintTotals (juce::Graphics&);   // the total curve(s), live
@@ -343,9 +358,10 @@ private:
     void paintFrost (juce::Graphics&);
     juce::Path frostOutline;
     float frostAlpha = 0.0f;
-    juce::Image frostImage;
+    juce::Image frostImage, frostBase, frostTotals, frostShown;   // being painted, what stands still under / over the spectrum, the result
     juce::Rectangle<int> frostArea;
-    int frostFrame = 0;
+    int frostGrid = -1, frostTotalsVersion = -1;
+    double frostAge = 1.0;                                         // seconds since the 3D views' copy was made
     void paintDots (juce::Graphics&);
     void paintDynHandles (juce::Graphics&);
     void paintPreview (juce::Graphics&);
@@ -356,6 +372,7 @@ private:
     int triggerHandleAt (juce::Point<float>) const;
     void updatePeaks();
     void createAnalyzers();
+    void showAnalyzerRange();
 
     // actions
     int createBandAt (juce::Point<float>, bool fromCurveDrag, bool dynamic, bool spectral = false);

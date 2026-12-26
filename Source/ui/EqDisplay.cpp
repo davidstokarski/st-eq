@@ -165,10 +165,18 @@ void EqDisplay::createAnalyzers()
     preSpectrum = std::make_unique<st::SpectrumAnalyzer> (proc.preAnalyzer, o);
     postSpectrum = std::make_unique<st::SpectrumAnalyzer> (proc.postAnalyzer, o);
     scSpectrum = std::make_unique<st::SpectrumAnalyzer> (proc.scAnalyzer, o);
+    showAnalyzerRange();
     if (compact) return;
     proc.preAnalyzer.setActive (analyzer.pre);
     proc.postAnalyzer.setActive (analyzer.post);
     proc.scAnalyzer.setActive (analyzer.sidechain);
+}
+
+/** What moves below the bottom of the display needn't be drawn again. */
+void EqDisplay::showAnalyzerRange()
+{
+    for (auto* a : { preSpectrum.get(), postSpectrum.get(), scSpectrum.get() })
+        a->setLowestShownDb (-AnalyzerSettings::ranges[analyzer.rangeIndex] - 6.0f);
 }
 
 void EqDisplay::setAnalyzer (const AnalyzerSettings& a)
@@ -176,6 +184,7 @@ void EqDisplay::setAnalyzer (const AnalyzerSettings& a)
     const bool rebuild = a.tiltIndex != analyzer.tiltIndex || a.speedIndex != analyzer.speedIndex || a.resolutionIndex != analyzer.resolutionIndex;
     if (! a.freeze) maxHold.clear();
     analyzer = a;
+    showAnalyzerRange();
     if (compact) { gridDirty = true; repaint(); return; }
     analyzer.save (proc.uiState);
     if (rebuild) createAnalyzers();
@@ -213,7 +222,7 @@ void EqDisplay::setAutoRange()
 void EqDisplay::rangeChanged()
 {
     gridDirty = curvesDirty = true;
-    curveLayer = {};
+    dropCurveLayer();
     if (rangeBox != nullptr) rangeBox->repaint();
     repaint();
 }
@@ -481,7 +490,7 @@ bool EqDisplay::readParameters()
     {
         // Whoever noticed the change (frame, mouse handler, test), the curves and their cached layer are stale.
         curvesDirty = true;
-        curveLayer = {};
+        dropCurveLayer();
         repaint();
     }
     return changed;
@@ -607,6 +616,7 @@ void EqDisplay::rebuildCurves()
         }
     }
     curvesDirty = false;
+    ++totalsVersion;
 }
 
 //==============================================================================
@@ -647,7 +657,8 @@ void EqDisplay::frame (double dt)
         }
     }
     if (layersChanged) curvesDirty = true;
-    if (curvesDirty) { rebuildCurves(); curveLayer = {}; changed = true; }
+    sinceLive = liveChanged ? 0.0 : sinceLive + dt;
+    if (curvesDirty) { rebuildCurves(); dropCurveLayer(); changed = true; }
     else if (liveChanged) { rebuildCurves(); changed = true; }
 
     // EQ scale: follows the bands (auto) or the fixed choice, animated
@@ -664,10 +675,12 @@ void EqDisplay::frame (double dt)
     const bool frozen = grabFrozen;   // Freeze keeps the live analyser running and builds a maximum (below)
     if (! frozen)
     {
+        const bool before = changed;
         if (analyzer.post)      changed |= postSpectrum->update (dt);
         if (analyzer.pre)       changed |= preSpectrum->update (dt);
         if (analyzer.sidechain) changed |= scSpectrum->update (dt);
-        if (getView() != View::front) changed |= pushWaterfall (dt);
+        // (the 3D views show the spectrum as slices, a new one ~30 times a second: nothing moves in between)
+        if (getView() != View::front) changed = pushWaterfall (dt) || before;
     }
     if (analyzer.freeze && analyzer.post)
     {
@@ -689,6 +702,7 @@ void EqDisplay::frame (double dt)
     changed |= previewAlpha.tick (dt, 12.0f);
 
     // output meter
+    bool meterMoved = false;
     {
         auto r = proc.outputMeter.read();
         const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
@@ -696,61 +710,124 @@ void EqDisplay::frame (double dt)
         {
             const float pk = juce::Decibels::gainToDecibels (r.peak[c], -100.0f);
             const float nv = pk > meterDb[c] ? pk : juce::jmax (pk, meterDb[c] - 30.0f * (float) dt);
-            changed |= std::abs (nv - meterDb[c]) > 0.1f;
+            const float lowest = -60.5f, wasLevel = meterDb[c], wasHeld = meterHold[c];   // (the bar starts at -60)
             meterDb[c] = nv;
             if (pk >= meterHold[c]) { meterHold[c] = pk; holdTime[c] = now; }
             else if (now - holdTime[c] > 1.5) meterHold[c] = juce::jmax (-100.0f, meterHold[c] - 20.0f * (float) dt);
-            if (pk > meterMax) { meterMax = pk; changed = true; }
+            meterMoved |= std::abs (juce::jmax (lowest, nv) - juce::jmax (lowest, wasLevel)) > 0.02f
+                       || ! juce::exactlyEqual (juce::jmax (lowest, meterHold[c]), juce::jmax (lowest, wasHeld));
+            if (pk > meterMax) { meterMax = pk; meterMoved = true; }
         }
     }
 
     if (layersChanged) changed = true;
-    if (layersChanged) curveLayer = {};
+    if (layersChanged) dropCurveLayer();
 
     { ST_PROFILE_SCOPE ("  editor's onFrame"); if (onFrame) onFrame (dt); }
 
     sinceRepaint += dt;
+    frostAge += dt;
     if (changed || drag != Drag::none || sinceRepaint > 0.5)
     {
         sinceRepaint = 0.0;
-        repaint();
+        repaint (movingArea());
     }
+    else if (meterMoved && ! compact) repaint (meterStrip());
 }
 
 //==============================================================================
-void EqDisplay::rebuildLayers (float ps)
+void EqDisplay::paintGridLayer (juce::Graphics& g, float ps)
 {
-    ST_PROFILE_SCOPE ("EqDisplay::rebuildLayers");
-    const int w = juce::roundToInt ((float) getWidth() * ps), h = juce::roundToInt ((float) getHeight() * ps);
+    ST_PROFILE_SCOPE ("EqDisplay::grid layer");
+    const auto all = getLocalBounds().toFloat();
+    const int w = juce::roundToInt (all.getWidth() * ps), h = juce::roundToInt (all.getHeight() * ps);
     if (w <= 0 || h <= 0) return;
 
-    if (gridDirty || gridLayer.isNull() || ! juce::exactlyEqual (ps, layerScale) || gridLayer.getWidth() != w)
+    if (gridDirty || gridLayer.getWidth() != w || gridLayer.getHeight() != h)
     {
+        gridLayer = {};
+        if (gridDirty || ! gridSettled)
+        {
+            if (gridDirty) ++gridVersion;
+            gridDirty = false;
+            gridSettled = true;
+            paintGrid (g);
+            return;
+        }
         gridLayer = juce::Image (juce::Image::ARGB, w, h, true);
-        juce::Graphics g (gridLayer);
-        g.addTransform (juce::AffineTransform::scale (ps));
-        paintGrid (g);
-        gridDirty = false;
+        juce::Graphics layer (gridLayer);
+        layer.addTransform (juce::AffineTransform::scale (ps));
+        paintGrid (layer);
     }
-    if (curveLayer.isNull() || ! juce::exactlyEqual (ps, layerScale) || curveLayer.getWidth() != w)
+    g.setOpacity (1.0f);
+    g.drawImage (gridLayer, all, juce::RectanglePlacement::stretchToFit);
+}
+
+void EqDisplay::paintCurveLayer (juce::Graphics& g, float ps)
+{
+    ST_PROFILE_SCOPE ("EqDisplay::curve layer");
+    const auto all = getLocalBounds().toFloat();
+    const int w = juce::roundToInt (all.getWidth() * ps), h = juce::roundToInt (all.getHeight() * ps);
+    if (w <= 0 || h <= 0) return;
+
+    // while dynamic bands move the total curve, or peaks are being picked, only the bands stand still
+    const bool withTop = sinceLive > 1.0 && ! grabFrozen;
+    if (curveLayer.getWidth() != w || curveLayer.getHeight() != h || layerHasTop != withTop)
     {
+        curveLayer = {};
+        layerHasTop = withTop;
+        if (! curvesSettled)
+        {
+            curvesSettled = true;
+            paintCurves (g);
+            paintOverCurves (g);
+            return;
+        }
         curveLayer = juce::Image (juce::Image::ARGB, w, h, true);
-        juce::Graphics g (curveLayer);
-        g.addTransform (juce::AffineTransform::scale (ps));
-        paintCurves (g);
+        juce::Graphics layer (curveLayer);
+        layer.addTransform (juce::AffineTransform::scale (ps));
+        paintCurves (layer);
+        if (withTop) paintOverCurves (layer);
     }
-    layerScale = ps;
+    g.setOpacity (1.0f);
+    g.drawImage (curveLayer, all, juce::RectanglePlacement::stretchToFit);
+    if (! withTop) paintOverCurves (g);
+}
+
+void EqDisplay::paintOverCurves (juce::Graphics& g)
+{
+    paintTotals (g);
+    paintGrab (g);
+    paintDynHandles (g);
+    paintTriggerBar (g);
+    paintDots (g);
+}
+
+void EqDisplay::setTriggerBar (int band, float y)
+{
+    if (band == triggerBand && juce::exactlyEqual (y, triggerBarY)) return;
+    triggerBand = band;
+    triggerBarY = y;
+    dropCurveLayer();
+    repaint();
 }
 
 void EqDisplay::paint (juce::Graphics& g)
 {
     ST_PROFILE_SCOPE ("EqDisplay::paint");
     const float ps = juce::jmax (1.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
-    if (curvesDirty) { rebuildCurves(); curveLayer = {}; }
+    if (curvesDirty) { rebuildCurves(); dropCurveLayer(); }
+    const bool plotToo = compact || g.clipRegionIntersects (getLocalBounds().withRight (meterStrip().getX()));   // or only the meter moved
 
     if (const auto view = getView(); view != View::front)
     {
         // 3D mode views: drawn directly (no layers), then the same dots / parameter display / meter
+        gridLayer = {};
+        gridSettled = false;
+        dropCurveLayer();
+        getCamera();
+        const juce::ScopedValueSetter<bool> held (cameraHeld, true, false);
+        if (! plotToo) { if (view == View::threeD) paintLabels3D (g); paintMeter (g); return; }
         if (view == View::threeD) paint3D (g); else { paintTop (g); boxLayer = {}; }
         paintDots (g);
         paintFrost (g);
@@ -769,27 +846,11 @@ void EqDisplay::paint (juce::Graphics& g)
     }
 
     boxLayer = {};
-    rebuildLayers (ps);
-    const auto all = getLocalBounds().toFloat();
-
-    g.saveState();
-    if (frostAlpha > 0.999f && ! frostOutline.isEmpty())
-    {
-        // the island's frosted backdrop is opaque: what it covers needn't be drawn sharp first
-        // (a plain rectangle, well inside the rounded corners and the arch)
-        const auto covered = frostOutline.getBounds().withTrimmedTop (44.0f).withTrimmedBottom (20.0f).reduced (4.0f, 0.0f).toNearestInt();
-        if (! covered.isEmpty()) g.excludeClipRegion (covered);
-    }
-    g.drawImage (gridLayer, all, juce::RectanglePlacement::stretchToFit);
+    paintGridLayer (g, ps);
+    if (! plotToo) { paintMeter (g); return; }
     paintSpectrum (g);
     paintPreview (g);
-    g.drawImage (curveLayer, all, juce::RectanglePlacement::stretchToFit);
-    paintTotals (g);
-    paintGrab (g);
-    paintDynHandles (g);
-    paintTriggerBar (g);
-    paintDots (g);
-    g.restoreState();
+    paintCurveLayer (g, ps);
     paintFrost (g);
     paintReadout (g);
     if (! compact) paintMeter (g);
@@ -830,39 +891,6 @@ void EqDisplay::paint (juce::Graphics& g)
     }
 }
 
-namespace
-{
-    /** In-place separable box blur (premultiplied ARGB, every channel alike); a few passes approach a gaussian. */
-    void boxBlur (juce::Image& img, int r, int passes)
-    {
-        juce::Image::BitmapData bd (img, juce::Image::BitmapData::readWrite);
-        const int w = bd.width, h = bd.height;
-        std::vector<juce::uint8> line ((size_t) juce::jmax (w, h) * 4);
-        const int div = 2 * r + 1;
-        auto blurLine = [&] (juce::uint8* p, int n, int stride)
-        {
-            for (int i = 0; i < n; ++i)
-                std::memcpy (&line[(size_t) i * 4], p + i * stride, 4);
-            for (int ch = 0; ch < 4; ++ch)
-            {
-                auto at = [&] (int i) { return (int) line[(size_t) juce::jlimit (0, n - 1, i) * 4 + (size_t) ch]; };
-                int sum = 0;
-                for (int i = -r; i <= r; ++i) sum += at (i);
-                for (int i = 0; i < n; ++i)
-                {
-                    p[i * stride + ch] = (juce::uint8) (sum / div);
-                    sum += at (i + r + 1) - at (i - r);
-                }
-            }
-        };
-        for (int pass = 0; pass < passes; ++pass)
-        {
-            for (int y = 0; y < h; ++y) blurLine (bd.getLinePointer (y), w, bd.pixelStride);
-            for (int x = 0; x < w; ++x) blurLine (bd.getPixelPointer (x, 0), h, bd.lineStride);
-        }
-    }
-}
-
 void EqDisplay::setFrost (const juce::Path& outline, float alpha)
 {
     if (juce::approximatelyEqual (alpha, frostAlpha) && outline == frostOutline) return;
@@ -885,41 +913,81 @@ void EqDisplay::paintFrost (juce::Graphics& g)
     area.setY (area.getY() - ((area.getY() % step) + step) % step);
     const int iw = (area.getWidth() + step - 1) / step, ih = (area.getHeight() + step - 1) / step;
     area.setSize (iw * step, ih * step);
-    if (frostImage.getWidth() != iw || frostImage.getHeight() != ih)
-        frostImage = juce::Image (juce::Image::ARGB, iw, ih, false, juce::SoftwareImageType());
-
-    // the 3D / Top views are costly to draw twice: while the island stays put, their blurred copy is refreshed
-    // every fifth frame only (blurred, the lag doesn't show)
-    const bool front = getView() == View::front;
-    const bool reuse = ! front && area == frostArea && (++frostFrame % 5) != 0;
+    const bool moved = area != frostArea;
     frostArea = area;
-    if (! reuse)
+    if (frostImage.getWidth() != iw || frostImage.getHeight() != ih)
     {
+        frostImage = juce::Image (juce::Image::ARGB, iw, ih, false, juce::SoftwareImageType());
+        frostShown = juce::Image (juce::Image::ARGB, iw, ih, false);
+        frostBase = frostTotals = {};
+    }
+    auto painting = [&area, step] (juce::Graphics& fg)
+    {
+        fg.addTransform (juce::AffineTransform::translation ((float) -area.getX(), (float) -area.getY()).scaled (1.0f / (float) step));
+    };
+    auto copy = [] (juce::Image& to, const juce::Image& from)   // same size, both ARGB
+    {
+        juce::Image::BitmapData d (to, juce::Image::BitmapData::writeOnly);
+        const juce::Image::BitmapData o (from, juce::Image::BitmapData::readOnly);
+        for (int y = 0; y < d.height; ++y) std::memcpy (d.getLinePointer (y), o.getLinePointer (y), (size_t) d.width * 4);
+    };
+
+    // The 3D / Top views are costly to draw twice: while the island stays put, their blurred copy follows about fifteen
+    // times a second (blurred, the lag doesn't show).
+    const bool front = getView() == View::front;
+    if (front || moved || frostAge > 1.0 / 16.0)
+    {
+        frostAge = 0.0;
+        if (front)
+        {
+            // only the spectrum moves: what is under and over it is kept
+            if (frostBase.isNull() || moved || frostGrid != gridVersion)
+            {
+                frostGrid = gridVersion;
+                frostBase = juce::Image (juce::Image::ARGB, iw, ih, false, juce::SoftwareImageType());
+                juce::Graphics fg (frostBase);
+                fg.fillAll (st::Theme::get().bg1);
+                painting (fg);
+                if (paintBackdrop) paintBackdrop (fg);
+                paintGrid (fg);
+            }
+            if (frostTotals.isNull() || moved || frostTotalsVersion != totalsVersion)
+            {
+                frostTotalsVersion = totalsVersion;
+                frostTotals = juce::Image (juce::Image::ARGB, iw, ih, true, juce::SoftwareImageType());
+                juce::Graphics fg (frostTotals);
+                painting (fg);
+                paintTotals (fg);
+            }
+            copy (frostImage, frostBase);
+            juce::Graphics fg (frostImage);
+            {
+                juce::Graphics::ScopedSaveState state (fg);
+                painting (fg);
+                paintSpectrum (fg, false);   // the threads would blur away
+            }
+            fg.setOpacity (1.0f);
+            fg.drawImageAt (frostTotals, 0, 0);
+        }
+        else
         {
             juce::Graphics fg (frostImage);
             fg.fillAll (st::Theme::get().bg1);
-            fg.addTransform (juce::AffineTransform::translation ((float) -area.getX(), (float) -area.getY()).scaled (1.0f / (float) step));
+            painting (fg);
             if (paintBackdrop) paintBackdrop (fg);
-            if (front)
-            {
-                const auto all = getLocalBounds().toFloat();
-                fg.drawImage (gridLayer, all, juce::RectanglePlacement::stretchToFit);
-                paintSpectrum (fg, false);   // the threads would blur away
-                paintTotals (fg);
-            }
-            else if (getView() == View::threeD) paint3D (fg, true);
+            if (getView() == View::threeD) paint3D (fg, true);
             else paintTop (fg);
         }
-        { ST_PROFILE_SCOPE ("  frost: blur"); boxBlur (frostImage, radius, passes); }
+        { ST_PROFILE_SCOPE ("  frost: blur"); st::trails_detail::boxBlur (frostImage, radius, passes); }
+        copy (frostShown, frostImage);
     }
 
     ST_PROFILE_SCOPE ("  frost: draw");
-    g.saveState();
-    g.reduceClipRegion (frostOutline);
-    g.setOpacity (frostAlpha);
+    juce::FillType fill (frostShown, juce::AffineTransform::scale ((float) step).translated ((float) area.getX(), (float) area.getY()));
+    fill.setOpacity (frostAlpha);
     g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
-    g.drawImage (frostImage, area.toFloat(), juce::RectanglePlacement::stretchToFit);
-    g.restoreState();
+    g.setFillType (fill);
+    g.fillPath (frostOutline);
 }
 
 void EqDisplay::paintGrid (juce::Graphics& g)
@@ -982,6 +1050,23 @@ void EqDisplay::paintGrid (juce::Graphics& g)
     }
 }
 
+/** Straight pieces through the points, leaving out those closer than `apart` pixels to the one before. */
+static juce::Path pathThrough (const std::vector<juce::Point<float>>& points, float apart)
+{
+    juce::Path p;
+    if (points.empty()) return p;
+    p.preallocateSpace ((int) points.size() * 3 + 12);
+    p.startNewSubPath (points.front());
+    float lastX = points.front().x;
+    for (size_t i = 1; i < points.size(); ++i)
+    {
+        if (points[i].x - lastX < apart) continue;
+        p.lineTo (points[i]);
+        lastX = points[i].x;
+    }
+    return p;
+}
+
 void EqDisplay::paintSpectrum (juce::Graphics& g, bool threads)
 {
     ST_PROFILE_SCOPE ("EqDisplay::paintSpectrum");
@@ -992,42 +1077,47 @@ void EqDisplay::paintSpectrum (juce::Graphics& g, bool threads)
     g.saveState();
     g.reduceClipRegion (plot.withBottom (plot.getBottom() - 18.0f).withRight (juce::jmin (plot.getRight(), xForHz ((float) (sampleRate * 0.5) * 0.985f))).toNearestInt());
 
+    // The line as points; a small blurred picture (no threads) needs fewer of them.
+    const float apart = threads ? 0.0f : 3.0f;
+    auto lineOf = [&] (const st::SpectrumAnalyzer& a)
+    {
+        a.createOutline (area, -range, 0.0f, minHz, maxHz, outline);
+        return pathThrough (outline, apart);
+    };
+    auto closed = [&area] (juce::Path p, const std::vector<juce::Point<float>>& points)
+    {
+        if (points.empty()) return p;
+        p.lineTo (points.back().x, area.getBottom());
+        p.lineTo (points.front().x, area.getBottom());
+        p.closeSubPath();
+        return p;
+    };
+
     // pre: a faint shape behind; side chain: a cool line; post: a solid grey body with a few threads under its edge
     if (analyzer.pre)
     {
-        auto pre = preSpectrum->createPath (area, -range, 0.0f, minHz, maxHz, true);
         g.setColour (juce::Colour (0xff8d8b96).withAlpha (analyzer.post ? 0.1f : 0.2f));
-        g.fillPath (pre);
+        g.fillPath (closed (lineOf (*preSpectrum), outline));
     }
     if (analyzer.sidechain)
     {
-        auto sc = scSpectrum->createPath (area, -range, 0.0f, minHz, maxHz, false);
         g.setColour (t.seriesColour (1).withAlpha (0.55f));
-        g.strokePath (sc, juce::PathStrokeType (1.0f, juce::PathStrokeType::curved));
+        g.strokePath (lineOf (*scSpectrum), juce::PathStrokeType (1.0f, juce::PathStrokeType::beveled));
     }
     if (analyzer.post)
     {
         const juce::Colour body (0xff8d8b96);
-        auto fill = postSpectrum->createPath (area, -range, 0.0f, minHz, maxHz, true);
+        const auto line = lineOf (*postSpectrum);
         g.setGradientFill (juce::ColourGradient (body.withAlpha (0.36f), 0.0f, area.getY() + area.getHeight() * 0.35f, body.withAlpha (0.17f), 0.0f, area.getBottom(), false));
-        g.fillPath (fill);
-        auto line = postSpectrum->createPath (area, -range, 0.0f, minHz, maxHz, false);
+        g.fillPath (closed (line, outline));
         g.setColour (t.spectrum.withAlpha (0.62f));
-        g.strokePath (line, juce::PathStrokeType (1.0f, juce::PathStrokeType::curved));
+        g.strokePath (line, juce::PathStrokeType (1.0f, juce::PathStrokeType::beveled));
         if (threads && ! compact)
         {
             // each thread is the same line, a little lower and flatter
             // (thinned out to a point every 1.5 px: they are faint, and five full outlines would cost more than everything else here)
             static constexpr float alphas[] = { 0.22f, 0.16f, 0.11f, 0.07f, 0.04f };
-            juce::Path thin;
-            float lastX = -1.0e6f;
-            for (juce::PathFlatteningIterator it (line, {}, 0.6f); it.next();)
-            {
-                if (thin.isEmpty()) thin.startNewSubPath (it.x1, it.y1);
-                if (it.x2 - lastX < 1.5f) continue;
-                thin.lineTo (it.x2, it.y2);
-                lastX = it.x2;
-            }
+            const auto thin = pathThrough (outline, 1.5f);
             for (int k = 0; k < 5; ++k)
             {
                 const float squash = 1.0f - 0.035f * (float) (k + 1);
@@ -1532,7 +1622,7 @@ void EqDisplay::paintMeter (juce::Graphics& g)
         const float y = yFor (meterDb[(size_t) c]);
         if (y < bar.getBottom() - 0.5f)
         {
-            juce::ColourGradient grad (green.darker (0.25f), 0.0f, bar.getBottom(), t.warning, 0.0f, yFor (0.0f), false);
+            const juce::ColourGradient grad (green.darker (0.25f), 0.0f, bar.getBottom(), t.warning, 0.0f, yFor (0.0f), false);
             g.setGradientFill (grad);
             g.fillRect (bar.withTop (y));
             if (meterDb[(size_t) c] > 0.0f)
@@ -1676,7 +1766,7 @@ void EqDisplay::notifySelection()
     for (int b : selection) ids.add (juce::String (b));
     proc.uiState.setProperty ("selection", ids.joinIntoString (","), nullptr);
     proc.uiState.setProperty ("primary", primary, nullptr);
-    curveLayer = {};
+    dropCurveLayer();
     if (onSelectionChanged) onSelectionChanged();
     repaint();
 }
@@ -1926,7 +2016,7 @@ void EqDisplay::mouseMove (const juce::MouseEvent& e)
                       : (hd >= 0 || hdd >= 0) ? juce::MouseCursor::UpDownResizeCursor
                       : (hb >= 0 || hp >= 0) ? juce::MouseCursor::PointingHandCursor
                       : juce::MouseCursor::NormalCursor);
-        curveLayer = {};
+        dropCurveLayer();
     }
     repaint();
 }
@@ -1938,7 +2028,7 @@ void EqDisplay::mouseExit (const juce::MouseEvent&)
     hoverBand = hoverDynBand = hoverPeak = hoverDepthBand = -1;
     hoverGizmo = false;
     if (grabFrozen) { grabFrozen = false; peaks.clear(); }
-    curveLayer = {};
+    dropCurveLayer();
     repaint();
 }
 
@@ -2003,7 +2093,7 @@ void EqDisplay::mouseDown (const juce::MouseEvent& e)
                 proc.undoManager.beginNewTransaction ("Solo drag");
                 beginGesture (rb, "freq");
                 if (st::dsp::eq::hasQ (p.shape)) beginGesture (rb, "q");
-                curveLayer = {};
+                dropCurveLayer();
                 repaint();
                 return;
             case Part::none:
@@ -2269,7 +2359,7 @@ void EqDisplay::mouseDrag (const juce::MouseEvent& e)
 void EqDisplay::mouseUp (const juce::MouseEvent&)
 {
     if (drag == Drag::sketch) finishSketch();
-    if (drag == Drag::solo) { proc.soloBand = -1; curveLayer = {}; }
+    if (drag == Drag::solo) { proc.soloBand = -1; dropCurveLayer(); }
     valuePart = Part::none;
     endGestures();
     if (pendingAltClick >= 0)

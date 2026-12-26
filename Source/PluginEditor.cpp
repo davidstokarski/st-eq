@@ -321,9 +321,8 @@ void StEqEditor::animate (double dt)
     }
 }
 
-void StEqEditor::paintBackground (juce::Graphics& g, juce::Rectangle<int> area)
+void StEqEditor::paintBackdropDetail (juce::Graphics& g, juce::Rectangle<int> area)
 {
-    EditorBase::paintBackground (g, area);
     // a slightly darker strip behind the header, with a faint hairline under it
     const auto& t = st::Theme::get();
     const float w = (float) area.getWidth();

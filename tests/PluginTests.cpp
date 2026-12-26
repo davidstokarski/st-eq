@@ -2490,6 +2490,7 @@ static int runLoad (const juce::StringArray& args)
     // parts, to look at one alone: --only closed,open,bands,selected,views
     const auto only = juce::StringArray::fromTokens (args.contains ("--only") ? args[args.indexOf ("--only") + 1] : juce::String(), ",", "");
     auto part = [&only] (const char* name) { return only.isEmpty() || only.contains (name); };
+    const bool silence = ! args.contains ("--playing");   // --playing: leave out the silent ones (they wait for the picture to settle)
     auto addBands = [&p] { for (int b = 0; b < 6; ++b) p.addBand (b == 0 ? Shape::lowCut : b == 5 ? Shape::highShelf : Shape::bell, 40.0f * std::pow (2.7f, (float) b), (b % 2 ? 4.0f : -3.0f), 1.0f, 2); };
 
     std::cout << "Load, percent of one core" << std::endl;
@@ -2499,7 +2500,7 @@ static int runLoad (const juce::StringArray& args)
     if (part ("open"))
     {
         load.run ("no bands, window open, playing", true, true);
-        load.run ("no bands, window open, silent", true, false);
+        if (silence) load.run ("no bands, window open, silent", true, false);
         load.close();
     }
     addBands();
@@ -2507,14 +2508,14 @@ static int runLoad (const juce::StringArray& args)
     if (part ("bands"))
     {
         load.run ("6 bands, window open, playing", true, true);
-        load.run ("6 bands, window open, silent", true, false);
+        if (silence) load.run ("6 bands, window open, silent", true, false);
         load.close();
     }
     select (2);
     if (part ("selected"))
     {
         load.run ("6 bands, one selected, playing", true, true);
-        load.run ("6 bands, one selected, silent", true, false);
+        if (silence) load.run ("6 bands, one selected, silent", true, false);
         load.close();
     }
     setParam (p, ids::band (2, "dyn_range"), -6.0f);

@@ -26,7 +26,7 @@ void EqDisplay::setView (View v)
     readoutBand = hoverBand = hoverDepthBand = -1;
     hoverPart = Part::none;
     gridDirty = true;
-    curveLayer = {};
+    dropCurveLayer();
     repaint();
 }
 
@@ -83,6 +83,7 @@ bool EqDisplay::gizmoAt (juce::Point<float> pt) const noexcept
 
 const EqDisplay::Camera& EqDisplay::getCamera() const noexcept
 {
+    if (cameraHeld) return camera;   // while painting: looked up once, not for every point of every line
     const float yaw = getCameraYaw(), pitch = getCameraPitch();
     if (camera.valid && camera.key == plot && juce::exactlyEqual (camera.keyYaw, yaw) && juce::exactlyEqual (camera.keyPitch, pitch)) return camera;
     camera.cy = std::cos (yaw); camera.sy = std::sin (yaw);
@@ -255,8 +256,17 @@ bool EqDisplay::pushWaterfall (double dt)
         for (int i = 0; i < n; ++i) waterfallHz[(size_t) i] = src.getFrequencyForPoint (i);
         waterfallCount = 0;
     }
+    const auto& now = src.getLevelsDb();
+    const auto& last = waterfall[(size_t) waterfallHead];
+    bool same = waterfallCount > 0 && last.size() == now.size();
+    const float lowest = -AnalyzerSettings::ranges[analyzer.rangeIndex];
+    for (size_t i = 0; same && i < now.size(); ++i)
+        same = std::abs (juce::jmax (lowest, now[i]) - juce::jmax (lowest, last[i])) < 0.02f;
+    waterfallStill = same ? juce::jmin (kWaterfall + 1, waterfallStill + 1) : 0;
+    if (waterfallStill > kWaterfall) return false;   // the same all the way to the back
+
     waterfallHead = (waterfallHead + 1) % kWaterfall;
-    waterfall[(size_t) waterfallHead] = src.getLevelsDb();
+    waterfall[(size_t) waterfallHead] = now;
     waterfallCount = juce::jmin (kWaterfall, waterfallCount + 1);
     return true;
 }
@@ -410,7 +420,6 @@ void EqDisplay::paint3D (juce::Graphics& g, bool backdrop)
     g.reduceClipRegion (plot.withBottom (plot.getBottom() - (compact ? 0.0f : 2.0f)).toNearestInt());
 
     if (backdrop) paintBox3D (g); else drawBox3D (g);
-    const float step = range <= 4.5f ? 1.0f : (range <= 9.0f ? 2.0f : (range <= 18.0f ? 3.0f : 6.0f));
 
     // --- what stands in the box, back to front: each band's curve at its depth and the analyser waterfall ---
     const int solo = proc.soloBand.load();
@@ -580,8 +589,16 @@ void EqDisplay::paint3D (juce::Graphics& g, bool backdrop)
         }
     }
     g.restoreState();
+    paintLabels3D (g);
+}
 
-    // labels: frequency along the front edge, dB up the front post, near / far along the right floor edge
+/** Frequency along the front edge, dB up the front post, near / far along the right floor edge, and the axis gizmo. */
+void EqDisplay::paintLabels3D (juce::Graphics& g)
+{
+    const auto& t = st::Theme::get();
+    const float range = displayRange, step = range <= 4.5f ? 1.0f : (range <= 9.0f ? 2.0f : (range <= 18.0f ? 3.0f : 6.0f));
+    auto P = [this] (float hz, float db, float w) { return project (hz, db, w); };
+    auto line = [&g] (juce::Point<float> a, juce::Point<float> b, float width = 1.0f) { g.drawLine ({ a, b }, width); };
     if (! compact)
     {
         g.setFont (st::fonts::medium (10.0f));
