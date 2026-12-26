@@ -2108,6 +2108,7 @@ static void testStoredPictures (StEqProcessor& p)
         check (count == 0, "kept pictures are up to date after: " + after + " (" + juce::String (count) + " values differ, at most by " + juce::String (most) + " at " + where.toString() + ")");
     };
 
+    for (int i = 0; i < 900; ++i) d.advanceFrame (1.0 / 30.0);   // the meter's peak marks have come down from what played before
     same ("opening");
     d.setSelection ({ 1 }, 1);                                             same ("selecting a band");
     setParam (p, ids::band (1, "gain"), 7.0f);                             same ("a gain");
