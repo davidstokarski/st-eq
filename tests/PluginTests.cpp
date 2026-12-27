@@ -462,6 +462,59 @@ static void testAutomationClicks (StEqProcessor& p)
             check (finite && worst < limit, juce::String (c.what) + " @" + juce::String (fs, 0) + ": no clicks (2nd diff " + juce::String (worst, 4) + ", limit " + juce::String (limit, 4) + ")");
         }
     }
+    // another slope while a sine plays, as a click on the slope control does it: what is left far above the sine stays far down
+    // (a high cut from 96 to 12 dB/oct once popped at +19 dB)
+    p.prepareToPlay (48000.0, 512);
+    struct SlopeCase { const char* what; Shape shape; float gain; bool dynamic, analogCuts; ProcMode mode; };
+    const SlopeCase slopeCases[] = {
+        { "low cut", Shape::lowCut, 0.0f, false, true, ProcMode::zeroLatency },
+        { "high cut", Shape::highCut, 0.0f, false, true, ProcMode::zeroLatency },
+        { "earlier high cut", Shape::highCut, 0.0f, false, false, ProcMode::zeroLatency },
+        { "low shelf +12 dB", Shape::lowShelf, 12.0f, false, true, ProcMode::zeroLatency },
+        { "high shelf -12 dB", Shape::highShelf, -12.0f, false, true, ProcMode::zeroLatency },
+        { "bell +12 dB", Shape::bell, 12.0f, false, true, ProcMode::zeroLatency },
+        { "dynamic bell -12 dB", Shape::bell, 0.0f, true, true, ProcMode::zeroLatency },
+        { "dynamic low shelf -12 dB, Linear Phase", Shape::lowShelf, 0.0f, true, true, ProcMode::linearPhase },
+        { "high cut, Natural Phase", Shape::highCut, 0.0f, false, true, ProcMode::naturalPhase },
+    };
+    const int slopes[] = { 8, 1, 8, 3, 2, 3, 0, 6, 5, 7, 1, 2 };   // 96, 12, 96, 24, 18, 24, 6, 48, 36, 72, 12, 18 dB/oct
+    for (const auto& c : slopeCases)
+    {
+        clearBands (p);
+        setParam (p, ids::analogCuts, c.analogCuts ? 1.0f : 0.0f);
+        setMode (p, c.mode);
+        const int b = p.addBand (c.shape, 400.0f, c.gain, 0.7071f, slopes[0]);
+        if (c.dynamic) { setParam (p, ids::band (b, "dyn_range"), -12.0f); setParam (p, ids::band (b, "dyn_auto"), 0.0f); setParam (p, ids::band (b, "dyn_thresh"), -40.0f); }
+        st::dsp::EqCascade high;
+        st::dsp::EqBandSpec above;
+        above.shape = Shape::lowCut; above.freq = 5000.0; above.order = 16;
+        high.setDesign (st::dsp::eq::designDigital (above, 48000.0), false);
+        juce::AudioBuffer<float> buf (2, 64);
+        juce::MidiBuffer midi;
+        float worst = 0.0f;
+        int from = slopes[0], to = slopes[0], worstFrom = 0, worstTo = 0;
+        const int each = 150, blocks = each * (int) std::size (slopes);   // 0.2 s
+        for (int blk = 0; blk < blocks; ++blk)
+        {
+            if (blk > 0 && blk % each == 0) { from = to; to = slopes[blk / each]; p.setBandSlope (b, to); }
+            for (int i = 0; i < 64; ++i)
+            {
+                const float v = 0.5f * (float) std::sin (juce::MathConstants<double>::twoPi * 400.0 * (blk * 64 + i) / 48000.0);
+                buf.setSample (0, i, v); buf.setSample (1, i, v);
+            }
+            p.processBlock (buf, midi);
+            high.process (0, buf.getWritePointer (0), 64);
+            high.advance();
+            const float left = std::isfinite (buf.getSample (0, 63)) ? buf.getMagnitude (0, 0, 64) : 1.0e9f;
+            if (blk >= each / 2 && left > worst) { worst = left; worstFrom = from; worstTo = to; }
+        }
+        const float level = juce::Decibels::gainToDecibels (worst, -200.0f);
+        std::cout << "  " << c.what << ", other slopes: " << juce::String (level, 1) << " dB above 5 kHz (slope " << worstFrom << " to " << worstTo << ")\n";
+        // Natural Phase: its correction FIR changes over within 64 samples, that is what is left there
+        check (level < (c.mode == ProcMode::naturalPhase ? -60.0f : -90.0f), juce::String (c.what) + ": another slope doesn't pop (" + juce::String (level, 1) + " dB above 5 kHz)");
+    }
+    setMode (p, ProcMode::zeroLatency);
+    setParam (p, ids::analogCuts, 1.0f);
     p.prepareToPlay (48000.0, 512);
     clearBands (p);
 }
