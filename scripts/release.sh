@@ -4,7 +4,9 @@
 #   scripts/release.sh            # version from CMakeLists.txt, uploads to GitHub
 #   scripts/release.sh --no-upload
 #
-# Produces dist/ST-EQ-<version>-macOS.zip and dist/ST-EQ-macOS.zip (stable name used by the README download link).
+# Produces dist/ST-EQ-<version>-macOS.zip and dist/ST-EQ-macOS.zip (stable name used by the README download link), and the
+# installer under the same names with .pkg. Signing: st-shell's docs/RELEASING.md. An installer that Apple has not notarised
+# is never uploaded.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -45,24 +47,33 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE"
 ditto "$VST3" "$STAGE/$PRODUCT.vst3"
 ditto "$AU" "$STAGE/$PRODUCT.component"
-codesign --force --deep --sign - "$STAGE/$PRODUCT.vst3"
-codesign --force --deep --sign - "$STAGE/$PRODUCT.component"
 
+# LICENSE.txt and THIRD-PARTY-LICENSES.txt, from the st-shell that was built
+SHELL_DIR="$(sed -n 's/^STShell_SOURCE_DIR:STATIC=//p' "$BUILD/CMakeCache.txt")"
+"$SHELL_DIR/scripts/add-licenses.sh" "$STAGE" "$PRODUCT $VERSION" "$ROOT"
+
+# signs the bundles in $STAGE too, so it comes before the zip
+VERSIONED_PKG="$DIST/$SLUG-$VERSION-macOS.pkg"
+STABLE_PKG="$DIST/$SLUG-macOS.pkg"
+rm -f "$VERSIONED_PKG" "$STABLE_PKG"
+"$SHELL_DIR/scripts/macos-package.sh" "$STAGE" "$PRODUCT" "$VERSION" "$VERSIONED_PKG"
+cp "$VERSIONED_PKG" "$STABLE_PKG"
+NOTARISED=0
+xcrun stapler validate -q "$VERSIONED_PKG" > /dev/null 2>&1 && NOTARISED=1
+
+BLOCKED=""
+[[ $NOTARISED -eq 1 ]] || BLOCKED="
+   These builds are ad-hoc signed (not notarised). If macOS blocks them, run once in Terminal:
+     sudo find /Library/Audio/Plug-Ins ~/Library/Audio/Plug-Ins -name \"$PRODUCT.*\" -exec xattr -dr com.apple.quarantine {} +
+   It finds the plug-in in either Library and asks for your Mac password (nothing shows while you type)."
 cat > "$STAGE/INSTALL.txt" <<TXT
 $PRODUCT $VERSION — macOS (Apple Silicon + Intel)
 
 1. Copy "$PRODUCT.vst3" to      ~/Library/Audio/Plug-Ins/VST3/
 2. Copy "$PRODUCT.component" to ~/Library/Audio/Plug-Ins/Components/
-   The same folders in /Library (for every user of the Mac) work too.
-3. These builds are ad-hoc signed (not notarised). If macOS blocks them, run once in Terminal:
-     sudo find /Library/Audio/Plug-Ins ~/Library/Audio/Plug-Ins -name "$PRODUCT.*" -exec xattr -dr com.apple.quarantine {} +
-   It finds the plug-in in either Library and asks for your Mac password (nothing shows while you type).
-4. Restart your DAW (Logic: it rescans Audio Units on launch).
+   The same folders in /Library (for every user of the Mac) work too.$BLOCKED
+3. Restart your DAW (Logic: it rescans Audio Units on launch).
 TXT
-
-# LICENSE.txt and THIRD-PARTY-LICENSES.txt, from the st-shell that was built
-SHELL_DIR="$(sed -n 's/^STShell_SOURCE_DIR:STATIC=//p' "$BUILD/CMakeCache.txt")"
-"$SHELL_DIR/scripts/add-licenses.sh" "$STAGE" "$PRODUCT $VERSION" "$ROOT"
 
 echo "==> Zipping"
 VERSIONED="$DIST/$SLUG-$VERSION-macOS.zip"
@@ -74,11 +85,13 @@ ls -lh "$VERSIONED" "$STABLE"
 
 if [[ $UPLOAD -eq 1 ]]; then
     TAG="v$VERSION"
+    FILES=("$VERSIONED" "$STABLE")
+    if [[ $NOTARISED -eq 1 ]]; then FILES+=("$VERSIONED_PKG" "$STABLE_PKG"); else echo "==> Without the installer: it is not notarised"; fi
     echo "==> Publishing GitHub release $TAG"
     if gh release view "$TAG" > /dev/null 2>&1; then
-        gh release upload "$TAG" "$VERSIONED" "$STABLE" --clobber
+        gh release upload "$TAG" "${FILES[@]}" --clobber
     else
-        gh release create "$TAG" "$VERSIONED" "$STABLE" --title "$PRODUCT $VERSION" \
+        gh release create "$TAG" "${FILES[@]}" --title "$PRODUCT $VERSION" \
             --notes "Universal macOS build (Apple Silicon + Intel). Contains **$PRODUCT.vst3** and **$PRODUCT.component** — see INSTALL.txt inside the zip."
     fi
 fi
