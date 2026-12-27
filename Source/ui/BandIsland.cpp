@@ -258,15 +258,42 @@ namespace
         }
     };
 
-    /** Slope above the shape tab: just the value in grey (brighter on hover); click for the menu, wheel steps. */
+    /** Slope above the shape tab: just the value in grey (brighter on hover); click for the menu, wheel steps. A bell has its own
+        list, and its first slope in a session from before there were any goes through the processor (setBandSlope). */
     struct SlopeBox : st::Dropdown
     {
-        using st::Dropdown::Dropdown;
+        StEqProcessor& proc;
+        const int band;
+        SlopeBox (StEqProcessor& p, int b) : st::Dropdown (p.bandParam (b, "slope"), &p.undoManager), proc (p), band (b) {}
+
+        void pick (int slope)
+        {
+            proc.undoManager.beginNewTransaction ("Slope");
+            proc.setBandSlope (band, slope);
+        }
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            const auto p = proc.getBand (band);
+            if (p.shape != Shape::bell || e.mods.isPopupMenu()) { st::Dropdown::mouseDown (e); return; }
+            juce::PopupMenu m;
+            for (int i : slopesFor (p.shape)) m.addItem (i + 1, slopeNames[i], true, i == p.slope);
+            st::showMenu (m, this, [safe = juce::Component::SafePointer<SlopeBox> (this)] (int r) { if (safe != nullptr && r > 0) safe->pick (r - 1); });
+        }
+        void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
+        {
+            const auto p = proc.getBand (band);
+            if (p.shape != Shape::bell) { st::Dropdown::mouseWheelMove (e, w); return; }
+            const float d = std::abs (w.deltaY) > std::abs (w.deltaX) ? w.deltaY : -w.deltaX;
+            if (std::abs (d) <= 0.01f) return;
+            const auto& all = slopesFor (p.shape);
+            const int n = (int) all.size(), at = (int) (std::find (all.begin(), all.end(), p.slope) - all.begin());
+            pick (all[(size_t) ((at + (d > 0.0f ? -1 : 1) + n) % n)]);
+        }
         void paint (juce::Graphics& g) override
         {
             g.setFont (st::fonts::semibold (ui (13.5f)));
             g.setColour (isMouseOver (true) ? ink::label : ink::value);
-            g.drawFittedText (param.getCurrentValueAsText(), getLocalBounds(), juce::Justification::centredLeft, 1, 0.8f);
+            g.drawFittedText (slopeNames[proc.getBand (band).slope], getLocalBounds(), juce::Justification::centredLeft, 1, 0.8f);
         }
     };
 
@@ -469,8 +496,8 @@ BandPanel::BandPanel (StEqProcessor& p, int b, int selected, bool expand) : proc
 
     shape = std::make_unique<ShapeButton> (proc, band, col);
     placement = std::make_unique<PlacementButton> (P ("place"), proc.undoManager, col);
-    slope = std::make_unique<SlopeBox> (P ("slope"), um);
-    slope->setTooltip ("Filter slope (mouse wheel over a cut filter's dot steps it)");
+    slope = std::make_unique<SlopeBox> (proc, band);
+    slope->setTooltip ("Filter slope; a bell steeper than 12 dB/oct has a flat top (mouse wheel over a cut filter's dot steps it)");
     gainQButton = std::make_unique<TextToggle> ("Gain-Q", "Gain-Q interaction: analog-style bells that narrow as the gain increases", col);
 
     auto knob = [&] (std::unique_ptr<st::Knob>& k, const char* id, const char* tip)
@@ -651,7 +678,7 @@ void BandPanel::readState (bool force)
     gain->setEnabled (canGain);
     gain->setAlpha (canGain ? 1.0f : 0.4f);
     scale->setQEnabled (st::dsp::eq::hasQ (p.shape));
-    slope->setVisible (st::dsp::eq::hasSlope (p.shape));
+    slope->setVisible (hasSlope (p.shape));
     gainQButton->setVisible (p.shape == Shape::bell);
     gainQButton->setToggleState (p.gainQ, juce::dontSendNotification);
     powerButton.setToggleState (! p.bypass, juce::dontSendNotification);
@@ -707,8 +734,8 @@ void BandPanel::resized()
     scale->setArch (h, archRadius(), (float) getWidth() * 0.5f - (float) scale->getX(), 4.0f / kScale, kScale);
 
     shape->setBounds (box (x0 + 78.0f, 118.0f, 124.0f, 32.0f));
-    slope->setBounds (box (x0 + 80.0f, 88.0f, 120.0f, 17.0f));
-    gainQButton->setBounds (box (x0 + 56.0f, 88.0f, 74.0f, 17.0f));
+    slope->setBounds (box (x0 + 53.0f, 88.0f, 66.0f, 17.0f));          // both show on a bell
+    gainQButton->setBounds (box (x0 + 126.0f, 88.0f, 74.0f, 17.0f));
     placement->setBounds (box (x1 - 78.0f, 118.0f, 124.0f, 32.0f));
 
     auto knobBox = [this] (st::Knob& k, float cx, float cy, float face, bool recessed)

@@ -39,8 +39,11 @@ public:
 
     /** Message thread, undoable. Returns the new band's slot or -1 if all 24 are used. */
     /** Changes a band's shape the way a user does: the Q keeps the number it shows (so a neutral band stays neutral). No
-        undo transaction of its own. */
+        undo transaction of its own. Whatever becomes a bell becomes the classic one (12 dB/oct). */
     void setBandShape (int band, steq::Shape);
+    /** Changes a band's slope the way a user does (index into slopeNames, limited to what the shape offers). The first steep bell
+        of an older session turns bell_slopes on without changing how its other bells sound. No undo transaction of its own. */
+    void setBandSlope (int band, int slope);
     int addBand (steq::Shape, float freq, float gain, float q, int slope = 1, steq::Placement = steq::Placement::stereo, bool startNewTransaction = true);
     void removeBand (int band);
     /** Sets a band parameter (plain value) as a complete gesture. */

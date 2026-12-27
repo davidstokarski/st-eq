@@ -409,6 +409,11 @@ static void testAutomationClicks (StEqProcessor& p)
         { "high shelf +9 dB swept 19k..6k", Shape::highShelf, 10000.0f, 9.0f, 0.71f, 1, 19000.0f, 6000.0f, false },
         { "bell +12 dB Q2 swept 19k..5k", Shape::bell, 9000.0f, 12.0f, 2.0f, 1, 19000.0f, 5000.0f, false },
         { "dynamic bell 16k", Shape::bell, 15000.0f, 0.0f, 1.5f, 1, 16000.0f, 16000.0f, true },
+        { "bell 24 dB/oct +12 dB Q2 swept 19k..5k", Shape::bell, 9000.0f, 12.0f, 2.0f, 3, 19000.0f, 5000.0f, false },
+        { "bell 96 dB/oct +12 dB Q2 swept 19k..5k", Shape::bell, 9000.0f, 12.0f, 2.0f, 8, 19000.0f, 5000.0f, false },
+        { "bell 96 dB/oct -18 dB Q1 swept 100..4k", Shape::bell, 3000.0f, -18.0f, 1.0f, 8, 100.0f, 4000.0f, false },
+        { "dynamic bell 96 dB/oct 3k", Shape::bell, 2500.0f, 0.0f, 1.5f, 8, 3000.0f, 3000.0f, true },
+        { "dynamic bell 96 dB/oct 16k", Shape::bell, 15000.0f, 0.0f, 1.5f, 8, 16000.0f, 16000.0f, true },
     };
     for (double fs : { 44100.0, 48000.0 })
     {
@@ -424,17 +429,19 @@ static void testAutomationClicks (StEqProcessor& p)
             juce::MidiBuffer midi;
             double phase = 0.0, worst = 0.0, prev1 = 0.0, prev2 = 0.0;
             bool finite = true;
+            float level = 0.02f;
             const int blocks = (int) (2.0 * fs / 64);
             for (int blk = 0; blk < blocks; ++blk)
             {
                 const float t = (float) blk / (float) blocks;   // there and back
                 const float u = t < 0.5f ? t * 2.0f : 2.0f - t * 2.0f;
                 if (! c.dynamic) setParam (p, ids::band (b, "freq"), c.f0 * std::pow (c.f1 / c.f0, u));
-                // the dynamic case pulses the level so the band keeps moving
-                const float amp = c.dynamic ? (((blk / 100) % 2) ? 0.5f : 0.02f) : 0.25f;
+                // the dynamic case pulses the level so the band keeps moving (within a block: a step would be a click of its own)
+                const float amp = c.dynamic ? (((blk / 100) % 2) ? 0.5f : 0.02f) : 0.25f, from = c.dynamic ? level : amp;
+                level = amp;
                 for (int i = 0; i < 64; ++i)
                 {
-                    const float v = amp * (float) std::sin (phase);
+                    const float v = (from + (amp - from) * (float) (i + 1) / 64.0f) * (float) std::sin (phase);
                     phase += juce::MathConstants<double>::twoPi * c.sineHz / fs;
                     buf.setSample (0, i, v); buf.setSample (1, i, v);
                 }
@@ -2154,6 +2161,10 @@ static void testStoredPictures (StEqProcessor& p)
     p.setBandShape (3, Shape::highCut);                                    same ("another shape");
     setParam (p, ids::analogCuts, 0.0f);                                   same ("the earlier cuts");
     setParam (p, ids::analogCuts, 1.0f);                                   same ("the analog cuts");
+    p.setBandSlope (1, 8);                                                 same ("a steep bell");
+    setParam (p, ids::bellSlopes, 0.0f);                                   same ("bell slopes off");
+    setParam (p, ids::bellSlopes, 1.0f);                                   same ("bell slopes on");
+    p.setBandSlope (1, 1);                                                 same ("the classic bell");
     setParam (p, ids::band (2, "place"), 1.0f);                            same ("a band on one channel");
     d.setPiano (true);                                                     same ("the keyboard");
     d.setPiano (false);                                                    same ("no keyboard");
@@ -2299,6 +2310,326 @@ static void testCuts()
     }
 }
 
+/** Bell slopes (GitHub issue 5, point 4): who gets them, what a bell from before does (nothing new), and how slopes move with
+    shapes, undo, copies and the island. */
+static void testBellSlopes()
+{
+    std::cout << "Bell slopes\n";
+    const auto same = [] (StEqProcessor& a, StEqProcessor& b)
+    {
+        const auto x = impulse (a, 4096), y = impulse (b, 4096);
+        return x[0] == y[0] && x[1] == y[1];
+    };
+    const auto ready = [] (StEqProcessor& p) { p.setPlayConfigDetails (2, 2, 48000.0, 512); p.prepareToPlay (48000.0, 512); };
+    const auto rawSlope = [] (StEqProcessor& p, int b) { return p.refs.bands[(size_t) b].slope.getInt(); };
+    // a session as 0.2.8 saved it: without the parameter
+    const auto older = [] (StEqProcessor& p)
+    {
+        juce::MemoryBlock mb, before;
+        p.getStateInformation (mb);
+        auto xml = juce::AudioProcessor::getXmlFromBinary (mb.getData(), (int) mb.getSize());
+        auto* s = xml->getChildByName ("STATE");
+        s->removeChildElement (s->getChildByAttribute ("id", ids::bellSlopes), true);
+        juce::AudioProcessor::copyXmlToBinary (*xml, before);
+        return before;
+    };
+
+    StEqProcessor p;
+    ready (p);
+    check (p.refs.bellSlopes.getBool() && juce::exactlyEqual (p.param (ids::bellSlopes).getDefaultValue(), 0.0f), "a new instance has bell slopes; the parameter's default is off");
+    st::pumpMessages (0.1);
+    check (! p.presets.isModified() && ! p.undoManager.canUndo(), "... which is no change of the preset and nothing to undo");
+    p.presets.loadPreset (1);
+    check (p.refs.bellSlopes.getBool() && ! p.presets.isModified(), "factory presets have bell slopes");
+    p.presets.loadPreset (0);
+    check (p.refs.bellSlopes.getBool(), "Init has bell slopes");
+
+    // what a bell offers
+    check (! st::dsp::eq::hasSlope (Shape::bell) && hasSlope (Shape::bell) && ! hasSlope (Shape::flatTilt) && slopesFor (Shape::lowCut).size() == 10, "bells have slopes here, not in the shell; cuts have all ten");
+    juce::StringArray offered;
+    for (int i : slopesFor (Shape::bell)) { offered.add (slopeNames[i].upToFirstOccurrenceOf (" ", false, false)); check (offeredSlope (Shape::bell, i) == i, "a bell has " + slopeNames[i]); }
+    check (offered.joinIntoString (" ") == "12 24 36 48 72 96", "a bell's slopes: " + offered.joinIntoString (" "));
+    for (int i = 0; i < 10; ++i)
+    {
+        const auto& all = slopesFor (Shape::bell);
+        const int o = offeredSlope (Shape::bell, i);
+        check (std::find (all.begin(), all.end(), o) != all.end() && (o <= i || i == 0) && offeredSlope (Shape::highCut, i) == i, "slope " + slopeNames[i] + " on a bell is " + slopeNames[o]);
+    }
+
+    // an older session: whatever a bell's slope holds, it sounds and reads as it did, in every mode, still or dynamic
+    for (auto mode : { ProcMode::zeroLatency, ProcMode::naturalPhase, ProcMode::linearPhase })
+    {
+        clearBands (p);
+        setMode (p, mode, 0);
+        for (int b = 0; b < 4; ++b) p.addBand (Shape::bell, 100.0f * std::pow (5.0f, (float) b), b % 2 ? 9.0f : -7.0f, 0.6f + (float) b, 1);
+        setParam (p, ids::band (1, "gq"), 1.0f);
+        setParam (p, ids::band (2, "dyn_range"), -8.0f);
+        const auto plain = older (p);
+        for (int b = 0; b < 4; ++b) setParam (p, ids::band (b, "slope"), (float) (3 + 2 * b));
+        const auto junk = older (p);
+        StEqProcessor a, b;
+        ready (a); ready (b);
+        a.setStateInformation (plain.getData(), (int) plain.getSize());
+        b.setStateInformation (junk.getData(), (int) junk.getSize());
+        ready (a); ready (b);
+        const auto name = " (" + modeNames[(int) mode] + ")";
+        check (! b.refs.bellSlopes.getBool() && rawSlope (b, 3) == 9 && b.getBand (3).slope == kClassicBellSlope, "an older session's bells stay the classic ones" + name);
+        check (same (a, b), "... and sound the same to the bit" + name);
+        bool finite = true;
+        const float pa = runNoise (a, 60, 512, finite), pb = runNoise (b, 60, 512, finite);
+        check (finite && juce::exactlyEqual (pa, pb), "... with music through a dynamic one, too" + name);
+        check (! same (p, b), "with slopes on the same values are steep bells" + name);
+
+        // saved again and opened again it is still an older session
+        juce::MemoryBlock again;
+        b.getStateInformation (again);
+        StEqProcessor c;
+        c.setStateInformation (again.getData(), (int) again.getSize());
+        check (! c.refs.bellSlopes.getBool(), "... also once it is saved again" + name);
+
+        // its first steep bell turns slopes on, the others sound as before; one undo takes it all back
+        st::pumpMessages (0.05);
+        b.undoManager.beginNewTransaction ("Slope");
+        b.setBandSlope (0, 3);
+        st::pumpMessages (0.05);
+        check (b.refs.bellSlopes.getBool() && b.getBand (0).slope == 3 && b.getBand (1).slope == 1 && b.getBand (2).slope == 1 && b.getBand (3).slope == 1,
+               "the first steep bell of an older session leaves the others classic" + name);
+        a.setBandSlope (0, 3);
+        check (same (a, b), "... and sounds like it alone was changed" + name);
+        b.undoManager.undo();
+        st::pumpMessages (0.05);
+        check (! b.refs.bellSlopes.getBool() && rawSlope (b, 0) == 3 && rawSlope (b, 3) == 9 && b.getBand (0).slope == 1, "one undo takes it all back" + name);
+        b.setBandSlope (0, 1);
+        check (! b.refs.bellSlopes.getBool(), "choosing 12 dB/oct there changes nothing" + name);
+    }
+    setMode (p, ProcMode::zeroLatency);
+
+    // shapes: whatever becomes a bell is the classic one; a cut or shelf made from a steep bell keeps the slope
+    for (auto shape : { Shape::lowCut, Shape::highCut, Shape::lowShelf, Shape::notch })
+    {
+        clearBands (p);
+        const int b = p.addBand (shape, 1000.0f, 6.0f, 1.0f, 3);
+        p.setBandShape (b, Shape::bell);
+        check (p.getBand (b).slope == 1 && rawSlope (p, b) == 1, "24 dB/oct " + shapeNames[(int) shape] + " turned into a bell: 12 dB/oct");
+        p.setBandSlope (b, 6);
+        p.setBandShape (b, shape);
+        check (p.getBand (b).slope == 6, "48 dB/oct bell turned into " + shapeNames[(int) shape] + " keeps it");
+    }
+
+    // copies: into an instance from before, and copied in a version where a bell's slope did nothing
+    {
+        clearBands (p);
+        p.addBand (Shape::bell, 500.0f, 6.0f, 1.0f, 6);
+        p.addBand (Shape::bell, 2000.0f, 6.0f, 1.0f, 1);
+        const auto text = p.bandsToText ({ 0, 1 });
+        StEqProcessor q;
+        ready (q);
+        setParam (q, ids::bellSlopes, 0.0f);
+        q.addBand (Shape::bell, 100.0f, 3.0f, 1.0f);
+        setParam (q, ids::band (0, "slope"), 8.0f);
+        q.pasteBands (text);
+        check (q.refs.bellSlopes.getBool() && q.getBand (0).slope == 1 && q.getBand (1).slope == 6 && q.getBand (2).slope == 1, "a steep bell pasted into an older session stays steep, the bell that was there classic");
+        StEqProcessor r;
+        ready (r);
+        r.pasteBands (text.replace (" bell_slopes=\"1\"", ""));
+        check (r.getNumUsedBands() == 2 && r.getBand (0).slope == 1 && rawSlope (r, 0) == 1, "a bell copied in an older version is pasted as the classic one");
+        setParam (q, ids::bellSlopes, 0.0f);
+        setParam (q, ids::band (0, "slope"), 8.0f);
+        StEqProcessor t;
+        ready (t);
+        t.pasteBands (q.bandsToText ({ 0 }));
+        check (t.getBand (0).slope == 1, "a bell copied from an older session is pasted as it sounds");
+        clearBands (p);
+        const int cut = p.addBand (Shape::highCut, 5000.0f, 0.0f, 0.7071f, 9);
+        const auto pasted = p.pasteBands (p.bandsToText ({ cut }));
+        check (p.getBand (pasted[0]).slope == 9, "a copied cut keeps its slope");
+    }
+
+    // the island: slope and Gain-Q side by side on a bell, the wheel steps through its list
+    {
+        clearBands (p);
+        const int b = p.addBand (Shape::bell, 1000.0f, 6.0f, 1.0f);
+        p.uiState.setProperty ("selection", juce::String (b), nullptr);
+        p.uiState.setProperty ("primary", b, nullptr);
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+        ed->setSize (StEqEditor::designWidth, StEqEditor::designHeight);
+        dynamic_cast<StEqEditor*> (ed.get())->getDisplay().syncFromParameters();
+        juce::Component* slope = nullptr;
+        juce::Component* gainQ = nullptr;
+        std::function<void (juce::Component&)> look = [&] (juce::Component& c)
+        {
+            if (auto* t = dynamic_cast<juce::SettableTooltipClient*> (&c))
+            {
+                if (t->getTooltip().startsWith ("Filter slope")) slope = &c;
+                if (t->getTooltip().startsWith ("Gain-Q interaction")) gainQ = &c;
+            }
+            for (auto* child : c.getChildren()) look (*child);
+        };
+        look (*ed);
+        check (slope != nullptr && gainQ != nullptr && slope->isVisible() && gainQ->isVisible() && ! slope->getBounds().intersects (gainQ->getBounds()),
+               "a bell shows its slope and Gain-Q side by side");
+        if (slope != nullptr)
+        {
+            MouseSim m { *slope, {} };
+            const auto at = slope->getLocalBounds().toFloat().getCentre();
+            juce::StringArray seen;
+            for (int i = 0; i < 6; ++i) { m.wheel (at, -0.5f); seen.add (juce::String (p.getBand (b).slope)); }
+            check (seen.joinIntoString (" ") == "3 5 6 7 8 1", "the wheel steps through a bell's slopes (" + seen.joinIntoString (" ") + ")");
+            m.wheel (at, 0.5f);
+            check (p.getBand (b).slope == 8, "... and back");
+        }
+    }
+}
+
+/** Steep bells as heard: every slope against the analog curve in every mode, Gain-Q, dynamics, spectral dynamics, depth, and what
+    dynamic ones cost. */
+static void testBellResponses()
+{
+    std::cout << "Bell slopes: responses\n";
+    StEqProcessor p;
+    p.setPlayConfigDetails (2, 2, 48000.0, 512);
+    const auto db = [] (double v) { return juce::String (v, 2); };
+    struct M { ProcMode mode; double tol; };
+    for (double fs : { 44100.0, 48000.0 })
+    {
+        p.prepareToPlay (fs, 512);
+        for (auto m : { M { ProcMode::zeroLatency, 1.0 }, M { ProcMode::naturalPhase, 0.6 }, M { ProcMode::linearPhase, 0.6 } })
+        {
+            setMode (p, m.mode, 2);
+            const int len = juce::nextPowerOfTwo (p.getLatencySamples() + 16384);
+            for (int slope : slopesFor (Shape::bell))
+            {
+                double worst = 0.0;
+                juce::String where;
+                for (const auto& [f, g, q, gq] : { std::tuple { 200.0f, 9.0f, 1.0f, false }, std::tuple { 1000.0f, -12.0f, 2.5f, false }, std::tuple { 3000.0f, 6.0f, 1.0f, true },
+                                                   std::tuple { 6000.0f, 12.0f, 0.7f, false }, std::tuple { 12000.0f, -6.0f, 1.5f, false } })
+                {
+                    clearBands (p);
+                    const int b = p.addBand (Shape::bell, f, g, q, slope);
+                    setParam (p, ids::band (b, "gq"), gq ? 1.0f : 0.0f);
+                    const auto h = impulse (p, len);
+                    for (int k = 0; k < 60; ++k)
+                    {
+                        const double hz = 40.0 * std::pow (juce::jmin (20000.0, 0.45 * fs) / 40.0, k / 59.0);
+                        const double e = std::abs (magAt (h[0], hz, fs) - analogDb (p, hz));
+                        if (e > worst) { worst = e; where = juce::String (f, 0) + " Hz " + db (g) + " dB at " + juce::String (hz, 0) + " Hz"; }
+                    }
+                }
+                const auto name = modeNames[(int) m.mode] + " @" + juce::String (fs, 0) + ", bell " + slopeNames[slope];
+                std::cout << "  " << name << ": worst " << db (worst) << " dB (" << where << ")\n";
+                check (worst < m.tol, name + " follows the analog curve (worst " + db (worst) + " dB, " + where + ")");
+            }
+        }
+    }
+    p.prepareToPlay (48000.0, 512);
+
+    // the top is flat, the sides are where the classic bell has them, and Gain-Q moves them alike
+    setMode (p, ProcMode::zeroLatency);
+    for (int slope : { 1, 3, 8 })
+    {
+        clearBands (p);
+        const int b = p.addBand (Shape::bell, 1000.0f, 12.0f, 1.0f, slope);
+        const double edge = 0.5 + std::sqrt (1.25);
+        auto h = impulse (p, 16384);
+        const double top = magAt (h[0], 1000.0, 48000.0), side = magAt (h[0], 1000.0 * edge, 48000.0), shoulder = magAt (h[0], 1250.0, 48000.0), out = magAt (h[0], 4000.0, 48000.0);
+        check (std::abs (top - 12.0) < 0.05 && std::abs (side - 6.0) < 0.15, slopeNames[slope] + ": +12 dB in the middle, +6 at the edge (" + db (top) + ", " + db (side) + ")");
+        const auto want = [slope] (double octaves)   // the Butterworth band shelf: (X + g) / (X + 1/g), X = (Q (f / f0 - f0 / f))^order
+        {
+            const double x = std::pow (octaves - 1.0 / octaves, (double) slopeToOrder (slope)), g = juce::Decibels::decibelsToGain (12.0);
+            return 10.0 * std::log10 ((x + g) / (x + 1.0 / g));
+        };
+        check (std::abs (shoulder - want (1.25)) < 0.06 && std::abs (out - want (4.0)) < 0.06 && (slope == 1 || (shoulder > 11.3 && out < 0.1)),
+               slopeNames[slope] + ": flat on top (" + db (shoulder) + " dB at 1.25 kHz, " + db (want (1.25)) + " expected), " + db (out) + " dB two octaves up");
+        setParam (p, ids::band (b, "gq"), 1.0f);
+        setParam (p, ids::band (b, "gain"), 6.0f);
+        const double q = effectiveQ (p.getBand (b), 6.0f), narrow = 0.5 / q + std::sqrt (0.25 / (q * q) + 1.0);
+        h = impulse (p, 16384);
+        check (std::abs (magAt (h[0], 1000.0 * narrow, 48000.0) - 3.0) < 0.15, slopeNames[slope] + ": Gain-Q moves the edges (" + db (magAt (h[0], 1000.0 * narrow, 48000.0)) + " dB)");
+    }
+
+    // dynamics: the whole top moves, next to it nothing; the same in linear phase and per frequency
+    for (auto mode : { ProcMode::zeroLatency, ProcMode::naturalPhase, ProcMode::linearPhase })
+    {
+        clearBands (p);
+        const int b = p.addBand (Shape::bell, 1000.0f, 0.0f, 1.0f, 8);
+        setParam (p, ids::band (b, "dyn_range"), -9.0f);
+        setParam (p, ids::band (b, "dyn_auto"), 0.0f);
+        setParam (p, ids::band (b, "dyn_thresh"), -30.0f);
+        setMode (p, mode, 0);
+        p.refreshFirNow();
+        const auto on = twoToneGainDb (p, 1000.0, -6.0, 1400.0, -20.0), beside = twoToneGainDb (p, 1000.0, -6.0, 2300.0, -50.0);
+        const double quiet = sineGainDb (p, 1000.0, -50.0);
+        const auto name = modeNames[(int) mode] + ", dynamic 96 dB/oct bell: ";
+        check (on.first < -6.0 && on.first > -9.5 && std::abs (on.second - on.first) < 0.6, name + "the whole top goes down (" + db (on.first) + " / " + db (on.second) + " dB)");
+        check (std::abs (beside.second) < 0.3 && std::abs (quiet) < 0.1, name + "beside it, and quiet, nothing happens (" + db (beside.second) + ", " + db (quiet) + " dB)");
+    }
+    setMode (p, ProcMode::zeroLatency);
+    {
+        clearBands (p);
+        const int b = p.addBand (Shape::bell, 2000.0f, 0.0f, 1.0f, 8);
+        setParam (p, ids::band (b, "dyn_range"), -12.0f);
+        setParam (p, ids::band (b, "dyn_auto"), 0.0f);
+        setParam (p, ids::band (b, "dyn_thresh"), -30.0f);
+        setParam (p, ids::band (b, "spectral"), 1.0f);
+        p.applyModeChange();
+        const auto in = twoToneGainDb (p, 2500.0, -6.0, 1600.0, -50.0), out = twoToneGainDb (p, 4200.0, -6.0, 1600.0, -50.0);
+        check (in.first < -5.0 && std::abs (in.second) < 1.0, "spectral 96 dB/oct bell: the loud tone goes down, the quiet one stays (" + db (in.first) + " / " + db (in.second) + " dB)");
+        check (std::abs (out.first) < 0.3, "... and a loud tone beside it stays (" + db (out.first) + " dB)");
+        setParam (p, ids::band (b, "spectral"), 0.0f);
+        p.applyModeChange();
+    }
+
+    // 3D depth: a steep cut at 100 % leaves the centre and cuts the sides, in every mode
+    setParam (p, ids::mode3d, 1.0f);
+    for (auto mode : { ProcMode::zeroLatency, ProcMode::linearPhase })
+    {
+        clearBands (p);
+        const int b = p.addBand (Shape::bell, 1000.0f, -12.0f, 1.0f, 8);
+        setParam (p, ids::band (b, "depth"), 100.0f);
+        setMode (p, mode, 0);
+        p.refreshFirNow();
+        p.getEngine().reset();
+        const auto mid = midSideGainDb (p, 1200.0, false), side = midSideGainDb (p, 1200.0, true);
+        check (std::abs (mid.first) < 0.3 && std::abs (side.second + 12.0) < 0.5, modeNames[(int) mode] + ", steep cut at depth 100: centre " + db (mid.first) + " dB, sides " + db (side.second) + " dB");
+        clearBands (p);
+        const int up = p.addBand (Shape::bell, 1000.0f, 9.0f, 1.0f, 8);
+        setParam (p, ids::band (up, "depth"), 100.0f);
+        p.refreshFirNow();
+        p.getEngine().reset();
+        bool finite = true;
+        const float peak = runNoise (p, 200, 512, finite);
+        check (finite && peak < 4.0f, modeNames[(int) mode] + ", steep boost at depth 100 stays calm (peak " + db (peak) + ")");
+    }
+    setMode (p, ProcMode::zeroLatency);
+
+    // what 12 moving 96 dB/oct bells cost, next to 12 shelves with as many biquads
+    double ms[2] {};
+    for (int round = 0; round < 3; ++round)
+        for (int kind = 0; kind < 2; ++kind)
+        {
+            clearBands (p);
+            for (int b = 0; b < 12; ++b)
+            {
+                p.addBand (kind == 0 ? Shape::bell : Shape::lowShelf, 60.0f * std::pow (1.6f, (float) b), b % 2 ? 4.0f : -3.0f, 1.0f, 8);
+                setParam (p, ids::band (b, "dyn_range"), -8.0f);
+                setParam (p, ids::band (b, "dyn_auto"), 0.0f);        // quick, and around the noise's level: designed anew all the time
+                setParam (p, ids::band (b, "dyn_thresh"), -30.0f);
+                setParam (p, ids::band (b, "dyn_attack"), 0.5f);
+                setParam (p, ids::band (b, "dyn_release"), 10.0f);
+            }
+            bool finite = true;
+            runNoise (p, 20, 512, finite);
+            const auto t0 = juce::Time::getMillisecondCounterHiRes();
+            runNoise (p, 200, 512, finite);
+            const double t = juce::Time::getMillisecondCounterHiRes() - t0;
+            ms[kind] = round == 0 ? t : juce::jmin (ms[kind], t);
+            check (finite, "dynamic steep bands stay finite");
+        }
+    const double percent = 100.0 * ms[0] / (200 * 512 / 48.0);
+    std::cout << "  12 dynamic 96 dB/oct bells: " << db (percent) << "% of one core (shelves: " << db (100.0 * ms[1] / (200 * 512 / 48.0)) << "%)\n";
+    check (percent < 10.0, "12 dynamic 96 dB/oct bells cost " + db (percent) + "% of one core");
+}
+
 int runStateCompat (int& numChecks);   // StateCompat.cpp
 
 /** All tests, or the parts named (--only responses,display3d): parts can run side by side. */
@@ -2326,6 +2657,8 @@ static int runTests (const juce::StringArray& only)
     if (part ("display3d"))    testDisplay3D (p);
     if (part ("mode3d"))       testMode3dDefaults();
     if (part ("cuts"))         testCuts();
+    if (part ("bellslopes"))   testBellSlopes();
+    if (part ("bellresponses")) testBellResponses();
     if (part ("pictures"))     testStoredPictures (p);
     if (part ("instances"))    testInstancesAndOutput (p);
     if (part ("monkey"))       testUiMonkey (p);
@@ -2550,6 +2883,16 @@ struct SnapshotApp : juce::JUCEApplicationBase
         snap->jobs.push_back ({ [load, selectBands] { load ("Vocal Resonance Tamer"); selectBands ("1", 1); }, "05c_spectral", 1.0f,
                                 [] (StEqEditor& e) { e.openDynamicsPopover(); } });
         snap->jobs.push_back ({ [load, selectBands] { load ("Kick Punch"); selectBands ("1", 1); }, "06_small_scale", 0.75f });
+        snap->jobs.push_back ({ [&p, selectBands]
+        {
+            p.presets.loadPreset (0);
+            clearBands (p);
+            p.addBand (Shape::bell, 120.0f, 6.0f, 1.0f, 3);
+            p.addBand (Shape::bell, 900.0f, -9.0f, 0.8f, 8);
+            p.addBand (Shape::bell, 5000.0f, 6.0f, 1.0f, 6);
+            p.setBandValue (2, "dyn_range", -9.0f);
+            selectBands ("1", 1);
+        }, "06b_bell_slopes" });
         snap->jobs.push_back ({ [&p, load, selectBands]
         {
             load ("Mastering Air");

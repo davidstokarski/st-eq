@@ -2155,9 +2155,10 @@ void EqDisplay::mouseDown (const juce::MouseEvent& e)
         if (e.mods.isAltDown() && e.mods.isShiftDown())
         {
             select (b);
+            if (! hasSlope (bands[(size_t) b].shape)) return;
             juce::PopupMenu m;
-            for (int i = 0; i < slopeNames.size(); ++i) m.addItem (i + 1, slopeNames[i], true, bands[(size_t) b].slope == i);
-            st::showMenu (m, nullptr, [this, b] (int r) { if (r > 0) { proc.undoManager.beginNewTransaction ("Slope"); proc.setBandValue (b, "slope", (float) (r - 1)); } }, true);
+            for (int i : slopesFor (bands[(size_t) b].shape)) m.addItem (i + 1, slopeNames[i], true, bands[(size_t) b].slope == i);
+            st::showMenu (m, nullptr, [this, b] (int r) { if (r > 0) { proc.undoManager.beginNewTransaction ("Slope"); proc.setBandSlope (b, r - 1); } }, true);
             return;
         }
         if (e.mods.isAltDown())
@@ -2516,14 +2517,18 @@ void EqDisplay::showBandMenu (int b)
                                proc.undoManager.beginNewTransaction ("Shape");
                                for (int t : targets) proc.setBandShape (t, (Shape) i);
                            }));
-    for (int i = 0; i < slopeNames.size(); ++i)
-        slope.addItem (juce::PopupMenu::Item (slopeNames[i]).setTicked (p.slope == i).setAction ([setAll, i] { setAll ("slope", (float) i, "Slope"); }));
+    for (int i : slopesFor (p.shape))
+        slope.addItem (juce::PopupMenu::Item (slopeNames[i]).setTicked (p.slope == i).setAction ([this, targets, i]
+        {
+            proc.undoManager.beginNewTransaction ("Slope");
+            for (int t : targets) proc.setBandSlope (t, i);
+        }));
     for (int i = 0; i < placementNames.size(); ++i)
         place.addItem (juce::PopupMenu::Item (placementNames[i]).setTicked ((int) p.place == i).setImage (placementMenuIcon ((Placement) i)).setAction ([setAll, i] { setAll ("place", (float) i, "Stereo placement"); }));
 
     menu.addSectionHeader ("Band " + juce::String (b + 1) + (targets.size() > 1 ? " (+" + juce::String (targets.size() - 1) + " selected)" : juce::String()));
     menu.addSubMenu ("Shape", shape);
-    if (st::dsp::eq::hasSlope (p.shape)) menu.addSubMenu ("Slope", slope);
+    if (hasSlope (p.shape)) menu.addSubMenu ("Slope", slope);
     menu.addSubMenu ("Stereo Placement", place);
     menu.addSeparator();
     menu.addItem (juce::PopupMenu::Item ("Bypass").setTicked (p.bypass).setAction ([setAll, p] { setAll ("bypass", p.bypass ? 0.0f : 1.0f, "Bypass"); }));

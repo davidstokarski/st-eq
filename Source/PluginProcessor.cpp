@@ -18,9 +18,10 @@ StEqProcessor::StEqProcessor()
 {
     refs.bind (apvts);
     registerFactoryPresets (presets);
-    // A new instance has the analog cuts. The parameter's default is off, for sessions and presets from before there was a choice.
+    // A new instance has the analog cuts and bell slopes. Their defaults are off, for sessions and presets from before there was a choice.
     // Nobody has changed anything by that: it is no undo step, and the preset isn't modified.
-    if (auto* p = apvts.getParameter (ids::analogCuts)) p->setValueNotifyingHost (1.0f);
+    for (auto& id : { ids::analogCuts, ids::bellSlopes })
+        if (auto* p = apvts.getParameter (id)) p->setValueNotifyingHost (1.0f);
     apvts.copyState();   // (takes the value into the state now, not with the timer)
     undoManager.clearUndoHistory();
     std::vector<float> fresh;
@@ -247,13 +248,33 @@ void StEqProcessor::setBandShape (int band, Shape shape)
     const float q = storedQ (shape, shownQ (p.shape, p.q));
     setBandValue (band, "shape", (float) (int) shape);
     if (! juce::exactlyEqual (q, p.q)) setBandValue (band, "q", q);
+    // a cut (usually 24 dB/oct) or shelf becomes the classic bell; a flat top is something to ask for
+    if (shape == Shape::bell && refs.bellSlopes.getBool() && refs.bands[(size_t) band].slope.getInt() != kClassicBellSlope)
+        setBandValue (band, "slope", (float) kClassicBellSlope);
 }
 
-/** Factory presets (Init, too) are this version's: they have the analog cuts. */
+void StEqProcessor::setBandSlope (int band, int slope)
+{
+    const auto shape = getBand (band).shape;
+    slope = offeredSlope (shape, slope);
+    if (shape == Shape::bell && slope != kClassicBellSlope && ! refs.bellSlopes.getBool())
+    {
+        // The first steep bell of a session from before there were any: the other bells' slopes did nothing so far and may hold
+        // anything. They are set to what they sound like, then slopes count.
+        for (int b = 0; b < kMaxBands; ++b)
+            if (getBand (b).shape == Shape::bell && refs.bands[(size_t) b].slope.getInt() != kClassicBellSlope)
+                setBandValue (b, "slope", (float) kClassicBellSlope);
+        setValue (ids::bellSlopes, 1.0f);
+    }
+    setBandValue (band, "slope", (float) slope);
+}
+
+/** Factory presets (Init, too) are this version's: they have the analog cuts and bell slopes. */
 void StEqProcessor::prepareState (juce::ValueTree& state, const juce::ValueTree&, Origin origin) const
 {
     if (origin != Origin::factoryPreset) return;
-    if (auto p = state.getChildWithProperty ("id", ids::analogCuts); p.isValid()) p.setProperty ("value", 1.0f, nullptr);
+    for (auto& id : { ids::analogCuts, ids::bellSlopes })
+        if (auto p = state.getChildWithProperty ("id", id); p.isValid()) p.setProperty ("value", 1.0f, nullptr);
 }
 
 int StEqProcessor::addBand (Shape shape, float freq, float gain, float q, int slope, Placement place, bool newTransaction)
@@ -273,7 +294,7 @@ int StEqProcessor::addBand (Shape shape, float freq, float gain, float q, int sl
     setBandValue (slot, "freq", freq);
     setBandValue (slot, "gain", gain);
     setBandValue (slot, "q", q);
-    setBandValue (slot, "slope", (float) slope);
+    setBandSlope (slot, slope);
     setBandValue (slot, "place", (float) (int) place);
     setBandValue (slot, "used", 1.0f);
     return slot;
@@ -295,6 +316,7 @@ void StEqProcessor::removeBand (int band)
 juce::String StEqProcessor::bandsToText (const juce::Array<int>& bands) const
 {
     juce::XmlElement root ("STEQBands");
+    root.setAttribute ("bell_slopes", 1);   // a bell's slope is what it sounds like (without this: from a version where it did nothing)
     for (int b : bands)
     {
         if (! juce::isPositiveAndBelow (b, kMaxBands)) continue;
@@ -302,6 +324,7 @@ juce::String StEqProcessor::bandsToText (const juce::Array<int>& bands) const
         for (auto& s : ids::bandSuffixes)
             if (s != "used")
                 e->setAttribute (s, (double) apvts.getRawParameterValue (ids::band (b, s))->load());
+        if (const auto p = getBand (b); p.shape == Shape::bell) e->setAttribute ("slope", p.slope);
     }
     return root.toString (juce::XmlElement::TextFormat().singleLine());
 }
@@ -319,8 +342,10 @@ juce::Array<int> StEqProcessor::pasteBands (const juce::String& text, bool newTr
                                   (float) e->getDoubleAttribute ("gain"), (float) e->getDoubleAttribute ("q", 1.0), 1, Placement::stereo, false);
         if (slot < 0) break;
         for (auto& s : ids::bandSuffixes)
-            if (s != "used" && e->hasAttribute (s))
+            if (s != "used" && s != "slope" && e->hasAttribute (s))
                 setBandValue (slot, s, (float) e->getDoubleAttribute (s));
+        if (e->hasAttribute ("slope") && (getBand (slot).shape != Shape::bell || xml->getBoolAttribute ("bell_slopes")))
+            setBandSlope (slot, juce::roundToInt (e->getDoubleAttribute ("slope")));
         added.add (slot);
     }
     return added;

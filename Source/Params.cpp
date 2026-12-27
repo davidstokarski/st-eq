@@ -16,6 +16,19 @@ static float qScale (Shape s) noexcept
     return 1.0f;
 }
 
+const std::vector<int>& slopesFor (Shape s)
+{
+    static const std::vector<int> all { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 }, bell { 1, 3, 5, 6, 7, 8 };
+    return s == Shape::bell ? bell : all;
+}
+
+int offeredSlope (Shape s, int slope) noexcept
+{
+    static constexpr int bell[] = { 1, 1, 1, 3, 3, 5, 6, 7, 8, 8 };
+    slope = juce::jlimit (0, 9, slope);
+    return s == Shape::bell ? bell[slope] : slope;
+}
+
 float shownQ (Shape s, float q) noexcept  { return q * qScale (s); }
 float storedQ (Shape s, float q) noexcept { return juce::jlimit (0.025f, 40.0f, q / qScale (s)); }
 
@@ -35,6 +48,7 @@ st::dsp::EqBandSpec makeSpec (const BandParams& b, float gainScale, float dynDb)
     s.gainDb = st::dsp::eq::hasGain (b.shape) ? (b.gain + dynDb) * gainScale : 0.0f;
     s.q = effectiveQ (b, (float) s.gainDb);
     s.order = slopeToOrder (b.slope);
+    s.bellSlopes = true;   // 12 dB/oct is the classic bell
     return s;
 }
 
@@ -71,6 +85,7 @@ void ParamRefs::bind (juce::AudioProcessorValueTreeState& s)
     panMode.bind (s, ids::panMode);
     mode3d.bind (s, ids::mode3d);
     analogCuts.bind (s, ids::analogCuts);
+    bellSlopes.bind (s, ids::bellSlopes);
 }
 
 BandParams ParamRefs::readBand (int b) const noexcept
@@ -83,7 +98,7 @@ BandParams ParamRefs::readBand (int b) const noexcept
     p.freq = r.freq.get();
     p.gain = r.gain.get();
     p.q = r.q.get();
-    p.slope = juce::jlimit (0, 9, r.slope.getInt());
+    p.slope = p.shape == Shape::bell && ! bellSlopes.getBool() ? kClassicBellSlope : offeredSlope (p.shape, r.slope.getInt());
     p.place = (Placement) juce::jlimit (0, 4, r.place.getInt());
     p.gainQ = r.gq.getBool();
     p.dynRange = r.dynRange.get();
@@ -174,6 +189,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
 
     // Added after 0.2.8 (at the end, version hint 2). Off = the cuts older versions had: what a session or preset without it gets.
     layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { ids::analogCuts, 2 }, "Analog Cuts", false));
+    // Off = a bell is the classic one whatever its slope says: up to 0.2.8 that value did nothing, and saved bells can hold any.
+    layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { ids::bellSlopes, 2 }, "Bell Slopes", false));
 
     return layout;
 }

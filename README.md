@@ -33,6 +33,9 @@ or copy `ST EQ.vst3` to `~/.vst3/`.
 
 - **24 bands**, 10 shapes: Bell, Low / High Shelf, Low / High Cut, Notch, Band Pass, Tilt Shelf, Flat Tilt, All Pass
 - Slopes 6–96 dB/oct plus Brickwall for every shape that has a slope; resonant cuts and shelves; Gain-Q interaction
+- **Flat-top bells**: a bell's slope goes from the classic 12 dB/oct up to 96 dB/oct. Steeper bells are flat on top and leave
+  what is next to them alone, as wide at half their gain as the classic one with the same Q. Bells in sessions and presets
+  from 0.2.8 and earlier stay as they were
 - **Analog-matched filters**: no cramping near Nyquist in Zero Latency mode; low / high cuts keep the analog slope up to
   20 kHz (settings menu > Analog Low / High Cuts; sessions from 0.2.8 and earlier keep the cuts they were made with)
 - **Q 1.00 is flat** for every shelf and cut; changing a band's shape keeps its Q reading

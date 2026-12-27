@@ -18,6 +18,13 @@ Plugin-specific notes:
 - Low / high cuts: `analog_cuts` (settings menu) picks the shell's `CutStyle::analog` (exact at the corner and at 20 kHz) or
   the bilinear cuts of 0.2.8 and earlier. Its default is off, so older sessions and presets sound as they did; new
   instances (constructor) and factory presets (`prepareState`) switch it on. Natural Phase uses `matched` either way.
+- Bell slopes: 12 dB/oct is the classic biquad, 24 / 36 / 48 / 72 / 96 are flat-top bells (`EqBandSpec::bellSlopes` in the shell).
+  Up to 0.2.8 a bell ignored `b<n>_slope`, and saved bells can hold any value there, so `bell_slopes` gates it: default off,
+  switched on by the constructor and `prepareState` like `analog_cuts`. `ParamRefs::readBand` applies it: `BandParams::slope` is
+  the slope as heard, so nothing else asks for the gate; never read a bell's raw slope for sound or display. There is no switch in
+  the UI: picking a steeper slope in an older session (`StEqProcessor::setBandSlope`, which every slope control uses) sets the
+  other bells to 12 dB/oct, as they sound, and turns the gate on, as one undo step. Whatever `setBandShape` turns into a bell gets
+  12 dB/oct. Copied bands carry the slope as heard. `steq::hasSlope / slopesFor`, not the shell's `hasSlope` (false for bells).
 - DSP: `Source/dsp/Engine.*` — Zero Latency (IIR), Natural Phase (IIR + short correction FIR), Linear Phase
   (FIR of the analog magnitude, dynamic bands as IIR deltas). FIRs and auto gain are computed off the audio
   thread by `Source/dsp/FirWorker.*` and swapped lock-free into `st::dsp::PartitionedConvolver`.

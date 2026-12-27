@@ -26,6 +26,15 @@ inline int slopeToOrder (int slopeIndex)
     return orders[juce::jlimit (0, 9, slopeIndex)];
 }
 
+/** Slope index of the classic bell (12 dB/oct); steeper bells are flat on top. */
+constexpr int kClassicBellSlope = 1;
+/** True if the shape has a slope to choose (all but the flat tilt). */
+inline bool hasSlope (Shape s) noexcept { return s == Shape::bell || st::dsp::eq::hasSlope (s); }
+/** The slopes (indices) a shape offers: a bell's come in steps of 12 dB/oct, 12 .. 96. */
+const std::vector<int>& slopesFor (Shape);
+/** The slope a shape really has with this value: the next gentler one it offers (a bell at least 12, at most 96 dB/oct). */
+int offeredSlope (Shape, int slopeIndex) noexcept;
+
 namespace ids
 {
     inline const juce::String outGain   = "out_gain";
@@ -40,6 +49,7 @@ namespace ids
     inline const juce::String panMode   = "pan_mode";
     inline const juce::String mode3d    = "mode_3d";
     inline const juce::String analogCuts = "analog_cuts";
+    inline const juce::String bellSlopes = "bell_slopes";
 
     // Per-band parameter suffixes. Full ID: "b<n>_<suffix>", n = 1..24
     inline const juce::StringArray bandSuffixes {
@@ -57,6 +67,7 @@ struct BandParams
     bool used = false, bypass = false;
     Shape shape = Shape::bell;
     float freq = 1000.0f, gain = 0.0f, q = 1.0f;
+    /** As heard: a bell's is the classic 12 dB/oct while bell_slopes is off, whatever its parameter says (see ParamRefs::readBand). */
     int slope = 1;
     Placement place = Placement::stereo;
     bool gainQ = false;
@@ -113,10 +124,10 @@ struct ParamRefs
                         spectral, specDensity, specTilt, depth;
     };
     std::array<Band, kMaxBands> bands;
-    st::params::Ref outGain, outPan, autoGain, gainScale, phaseInv, mode, resolution, character, bypass, panMode, mode3d, analogCuts;
+    st::params::Ref outGain, outPan, autoGain, gainScale, phaseInv, mode, resolution, character, bypass, panMode, mode3d, analogCuts, bellSlopes;
 
     void bind (juce::AudioProcessorValueTreeState&);
-    /** The band's values; depth is 0 while 3D mode is off. */
+    /** The band's values; depth is 0 while 3D mode is off, a bell's slope 12 dB/oct while bell slopes are. */
     BandParams readBand (int b) const noexcept;
     bool is3D() const noexcept { return mode3d.getBool(); }
     float readGainScale() const noexcept { return gainScale.get() * 0.01f; }
