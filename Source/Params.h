@@ -39,6 +39,7 @@ namespace ids
     inline const juce::String bypass    = "global_bypass";
     inline const juce::String panMode   = "pan_mode";
     inline const juce::String mode3d    = "mode_3d";
+    inline const juce::String analogCuts = "analog_cuts";
 
     // Per-band parameter suffixes. Full ID: "b<n>_<suffix>", n = 1..24
     inline const juce::StringArray bandSuffixes {
@@ -93,6 +94,12 @@ struct BandParams
 /** Filter spec for a band. `dynDb` is added to the gain (dynamic EQ), gainScale (1 = 100 %) scales gains. */
 st::dsp::EqBandSpec makeSpec (const BandParams&, float gainScale, float dynDb = 0.0f) noexcept;
 
+/** Q as it is shown and typed. A shelf's or cut's stored Q is the textbook one, flat (no bump) at 0.7071; it is shown relative to
+    that, so Q 1.00 is the neutral setting of every shape. Only the number: what is stored, automated and heard is the stored Q. */
+float shownQ (Shape, float storedQ) noexcept;
+/** The stored Q for a shown one (within the parameter's range). */
+float storedQ (Shape, float shownQ) noexcept;
+
 /** Effective Q including analog-style gain-Q interaction. */
 float effectiveQ (const BandParams&, float gainDb) noexcept;
 
@@ -106,7 +113,7 @@ struct ParamRefs
                         spectral, specDensity, specTilt, depth;
     };
     std::array<Band, kMaxBands> bands;
-    st::params::Ref outGain, outPan, autoGain, gainScale, phaseInv, mode, resolution, character, bypass, panMode, mode3d;
+    st::params::Ref outGain, outPan, autoGain, gainScale, phaseInv, mode, resolution, character, bypass, panMode, mode3d, analogCuts;
 
     void bind (juce::AudioProcessorValueTreeState&);
     /** The band's values; depth is 0 while 3D mode is off. */

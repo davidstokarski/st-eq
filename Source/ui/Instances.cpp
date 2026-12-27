@@ -265,7 +265,7 @@ std::vector<st::CardView::KnobSpec> EqStrip::getKnobs() const
     std::vector<KnobSpec> k { { &proc.bandParam (selected, "freq"), "Freq", {}, false, st::card::hzText } };
     if (st::dsp::eq::hasGain (p.shape)) k.push_back ({ &proc.bandParam (selected, "gain"), "Gain", {}, true, [] (float v) { return st::card::signedText (v); } });
     else if (p.shape == Shape::lowCut || p.shape == Shape::highCut) k.push_back ({ &proc.bandParam (selected, "slope"), "Slope", {}, false, {} });
-    if (st::dsp::eq::hasQ (p.shape)) k.push_back ({ &proc.bandParam (selected, "q"), "Q", {}, false, [] (float v) { return juce::String (v, 2); } });
+    if (st::dsp::eq::hasQ (p.shape)) k.push_back ({ &proc.bandParam (selected, "q"), "Q", {}, false, [s = p.shape] (float v) { return juce::String (shownQ (s, v), 2); }, [s = p.shape] { return storedQ (s, 1.0f); } });
     return k;
 }
 
@@ -282,7 +282,7 @@ void EqStrip::showShapeMenu()
         });
     };
     for (int i = 0; i < shapeNames.size(); ++i)
-        m.addItem (item (shapeNames[i], [band, i] (EqStrip& s) { s.proc.setBandValue (band, "shape", (float) i); }).setTicked (i == now));
+        m.addItem (item (shapeNames[i], [band, i] (EqStrip& s) { s.proc.setBandShape (band, (Shape) i); }).setTicked (i == now));
     m.addSeparator();
     const bool off = proc.refs.readBand (band).bypass;
     m.addItem (item (off ? "Turn Band On" : "Bypass Band", [band, off] (EqStrip& s) { s.proc.setBandValue (band, "bypass", off ? 0.0f : 1.0f); }));

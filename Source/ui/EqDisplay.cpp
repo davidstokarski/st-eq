@@ -472,9 +472,11 @@ bool EqDisplay::readParameters()
     const float s = proc.refs.readGainScale();
     const int m = proc.refs.mode.getInt();
     const double sr = proc.getEngine().getSampleRate();
-    if (! juce::exactlyEqual (s, gainScale) || m != procMode || ! juce::exactlyEqual (sr, sampleRate))
+    const bool ac = proc.refs.analogCuts.getBool();
+    if (! juce::exactlyEqual (s, gainScale) || m != procMode || ! juce::exactlyEqual (sr, sampleRate) || ac != analogCuts)
     {
-        gainScale = s; procMode = m; sampleRate = sr;
+        if (ac != analogCuts) for (auto& c : curves) c.valid = false;
+        gainScale = s; procMode = m; sampleRate = sr; analogCuts = ac;
         changed = true;
     }
 
@@ -503,15 +505,18 @@ void EqDisplay::computeBandCurve (int b, Curve& c)
     {
         if (procMode == (int) ProcMode::zeroLatency)
         {
-            // The digital response (what you hear). A high cut falls away at Nyquist, where the digital filter ends.
-            // Other shapes (low cuts too: they pass everything up there) blend over the top of the band into the
+            // The digital response (what you hear). Without analog cuts, a high cut falls away at Nyquist, where the digital
+            // filter ends. Everything else (low cuts too: they pass everything up there) blends over the top of the band into the
             // analog shape (shifted to meet it), so the curve carries on past Nyquist without a kink.
             const auto a = st::dsp::eq::designAnalog (spec);
-            const auto d = st::dsp::eq::designDigital (a, sampleRate);
-            const bool cut = spec.shape == Shape::highCut;
-            const double fA = 0.42 * sampleRate, fB = 0.4995 * sampleRate;
+            const auto d = st::dsp::eq::designDigital (a, sampleRate, analogCuts ? st::dsp::eq::CutStyle::analog : st::dsp::eq::CutStyle::bilinear);
+            const bool cut = spec.shape == Shape::highCut && ! analogCuts;
+            // Analog cuts meet the analog curve at 20 kHz: they ease onto it up to there.
+            const bool meets = analogCuts && (spec.shape == Shape::highCut || spec.shape == Shape::lowCut);
+            const double fB = meets ? juce::jmin (20000.0, 0.46 * sampleRate) : 0.4995 * sampleRate;
+            const double fA = meets ? 0.8 * fB : 0.42 * sampleRate;
             auto digitalDb = [&] (double f) { return 20.0 * std::log10 (std::max (1.0e-9, std::abs (d.response (f, sampleRate)))); };
-            const double offset = digitalDb (fA) - a.magnitudeDb (fA);
+            const double offset = meets ? 0.0 : digitalDb (fA) - a.magnitudeDb (fA);
             for (int i = 0; i < kPoints; ++i)
             {
                 const double f = freqs[(size_t) i];
@@ -1570,7 +1575,7 @@ void EqDisplay::paintReadout (juce::Graphics& g)
         {
             case Part::freq: text = formatFrequency (p.freq); break;
             case Part::gain: text = st::params::formatDb (p.gain * gainScale, 1); break;
-            case Part::q:    text = "Q " + juce::String (p.q, p.q < 10.0f ? 2 : 1); break;
+            case Part::q:    { const float q = shownQ (p.shape, p.q); text = "Q " + juce::String (q, q < 10.0f ? 2 : 1); break; }
             case Part::none: case Part::shape: case Part::bypass: case Part::solo: case Part::remove:
                 text = "Range " + st::params::formatDb (p.dynRange * gainScale, 1); break;
         }
@@ -1787,12 +1792,13 @@ void EqDisplay::endGestures()
 Shape EqDisplay::shapeForPosition (juce::Point<float> pos, bool fromCurve) const
 {
     const float hz = hzForX (pos.x);
+    const auto shelfOrBell = hz < 45.0f ? Shape::lowShelf : (hz > 11000.0f ? Shape::highShelf : Shape::bell);
     if (fromCurve)
-        return hz < 45.0f ? Shape::lowShelf : (hz > 11000.0f ? Shape::highShelf : Shape::bell);
+        return shelfOrBell;
     if (hz < 22.0f) return Shape::lowCut;
     if (hz > 17000.0f) return Shape::highCut;
     if (dbForY (pos.y) < -displayRange * 1.08f) return Shape::notch;
-    return Shape::bell;
+    return shelfOrBell;   // the shelves lie between the cuts and the bells
 }
 
 int EqDisplay::createBandAt (juce::Point<float> pos, bool fromCurve, bool dynamic, bool spectral)
@@ -2065,7 +2071,7 @@ void EqDisplay::mouseDown (const juce::MouseEvent& e)
                 return;
             }
             case Part::shape:
-                st::showMenu (makeShapeMenu ((int) p.shape), nullptr, [this, rb] (int r) { if (r > 0) { proc.undoManager.beginNewTransaction ("Shape"); proc.setBandValue (rb, "shape", (float) (r - 1)); } }, true);
+                st::showMenu (makeShapeMenu ((int) p.shape), nullptr, [this, rb] (int r) { if (r > 0) { proc.undoManager.beginNewTransaction ("Shape"); proc.setBandShape (rb, (Shape) (r - 1)); } }, true);
                 return;
             case Part::bypass:
                 proc.undoManager.beginNewTransaction ("Bypass band");
@@ -2143,7 +2149,7 @@ void EqDisplay::mouseDown (const juce::MouseEvent& e)
         if (e.mods.isAltDown() && e.mods.isCommandDown())
         {
             select (b);
-            st::showMenu (makeShapeMenu ((int) bands[(size_t) b].shape), nullptr, [this, b] (int r) { if (r > 0) { proc.undoManager.beginNewTransaction ("Shape"); proc.setBandValue (b, "shape", (float) (r - 1)); } }, true);
+            st::showMenu (makeShapeMenu ((int) bands[(size_t) b].shape), nullptr, [this, b] (int r) { if (r > 0) { proc.undoManager.beginNewTransaction ("Shape"); proc.setBandShape (b, (Shape) (r - 1)); } }, true);
             return;
         }
         if (e.mods.isAltDown() && e.mods.isShiftDown())
@@ -2505,7 +2511,11 @@ void EqDisplay::showBandMenu (int b)
 
     for (int i = 0; i < shapeNames.size(); ++i)
         shape.addItem (juce::PopupMenu::Item (shapeNames[i]).setTicked ((int) p.shape == i).setImage (shapeMenuIcon ((Shape) i))
-                           .setAction ([setAll, i] { setAll ("shape", (float) i, "Shape"); }));
+                           .setAction ([this, targets, i]
+                           {
+                               proc.undoManager.beginNewTransaction ("Shape");
+                               for (int t : targets) proc.setBandShape (t, (Shape) i);
+                           }));
     for (int i = 0; i < slopeNames.size(); ++i)
         slope.addItem (juce::PopupMenu::Item (slopeNames[i]).setTicked (p.slope == i).setAction ([setAll, i] { setAll ("slope", (float) i, "Slope"); }));
     for (int i = 0; i < placementNames.size(); ++i)
@@ -2612,7 +2622,7 @@ void EqDisplay::showEntry (int b, int field)
     entry->setColour (juce::TextEditor::textColourId, t.text);
     entry->setColour (juce::TextEditor::outlineColourId, bandColour (b).withAlpha (0.7f));
     entry->setColour (juce::TextEditor::focusedOutlineColourId, bandColour (b));
-    entry->setText (field == 0 ? formatFrequency (p.freq) : field == 1 ? juce::String (p.gain, 1) : juce::String (p.q, 2), false);
+    entry->setText (field == 0 ? formatFrequency (p.freq) : field == 1 ? juce::String (p.gain, 1) : juce::String (shownQ (p.shape, p.q), 2), false);
     entry->selectAll();
     const auto c = dotPosition (b);
     entry->setBounds (juce::Rectangle<int> (96, 22).withCentre ({ juce::roundToInt (c.x), juce::roundToInt (c.y) - 52 }));
@@ -2645,7 +2655,7 @@ void EqDisplay::commitEntry (bool moveNext)
     else
     {
         const float q = st::params::plainNumbers (text).retainCharacters (".0123456789").getFloatValue();
-        if (q > 0.0f) proc.setBandValue (b, "q", juce::jlimit (0.025f, 40.0f, q));
+        if (q > 0.0f) proc.setBandValue (b, "q", storedQ (proc.getBand (b).shape, q));
     }
     if (moveNext)
         juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<EqDisplay> (this), b, field]

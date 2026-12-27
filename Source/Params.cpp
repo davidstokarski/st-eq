@@ -5,6 +5,20 @@ namespace steq
 
 using namespace st::params;
 
+static float qScale (Shape s) noexcept
+{
+    switch (s)
+    {
+        case Shape::lowShelf: case Shape::highShelf: case Shape::tiltShelf: case Shape::lowCut: case Shape::highCut:
+            return juce::MathConstants<float>::sqrt2;
+        case Shape::bell: case Shape::notch: case Shape::bandPass: case Shape::flatTilt: case Shape::allPass: break;
+    }
+    return 1.0f;
+}
+
+float shownQ (Shape s, float q) noexcept  { return q * qScale (s); }
+float storedQ (Shape s, float q) noexcept { return juce::jlimit (0.025f, 40.0f, q / qScale (s)); }
+
 float effectiveQ (const BandParams& b, float gainDb) noexcept
 {
     if (! b.gainQ || b.shape != Shape::bell)
@@ -56,6 +70,7 @@ void ParamRefs::bind (juce::AudioProcessorValueTreeState& s)
     bypass.bind (s, ids::bypass);
     panMode.bind (s, ids::panMode);
     mode3d.bind (s, ids::mode3d);
+    analogCuts.bind (s, ids::analogCuts);
 }
 
 BandParams ParamRefs::readBand (int b) const noexcept
@@ -108,9 +123,20 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
         layout.add (std::move (global));
     }
 
-    auto qAttributes = juce::AudioParameterFloatAttributes()
-        .withStringFromValueFunction ([] (float v, int) { return juce::String (v, v < 1.0f ? 3 : 2); })
-        .withValueFromStringFunction ([] (const juce::String& s) { return plainNumbers (s).retainCharacters ("-.0123456789").getFloatValue(); });
+    // Q's text counts as the band's shape does (see shownQ). The shape is a parameter of the same processor: it lives as long.
+    auto qAttributes = [] (const juce::AudioParameterChoice& shape)
+    {
+        return juce::AudioParameterFloatAttributes()
+            .withStringFromValueFunction ([&shape] (float v, int)
+            {
+                const float q = shownQ ((Shape) shape.getIndex(), v);
+                return juce::String (q, q < 0.9995f ? 3 : 2);
+            })
+            .withValueFromStringFunction ([&shape] (const juce::String& s)
+            {
+                return storedQ ((Shape) shape.getIndex(), plainNumbers (s).retainCharacters ("-.0123456789").getFloatValue());
+            });
+    };
 
     for (int b = 0; b < kMaxBands; ++b)
     {
@@ -120,10 +146,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
 
         group->addChild (makeBool (id ("used"), n + "Used", false));
         group->addChild (makeBool (id ("bypass"), n + "Bypass", false));
-        group->addChild (makeChoice (id ("shape"), n + "Shape", shapeNames, 0));
+        auto shape = makeChoice (id ("shape"), n + "Shape", shapeNames, 0);
+        const auto& shapeOfBand = *shape;
+        group->addChild (std::move (shape));
         group->addChild (makeFloat (id ("freq"), n + "Frequency", logarithmic (10.0f, 30000.0f), 1000.0f, hzAttributes()));
         group->addChild (makeFloat (id ("gain"), n + "Gain", linear (-30.0f, 30.0f, 0.01f), 0.0f, dbAttributes (2)));
-        group->addChild (makeFloat (id ("q"), n + "Q", logarithmic (0.025f, 40.0f), 1.0f, qAttributes));
+        group->addChild (makeFloat (id ("q"), n + "Q", logarithmic (0.025f, 40.0f), 1.0f, qAttributes (shapeOfBand)));
         group->addChild (makeChoice (id ("slope"), n + "Slope", slopeNames, 1));
         group->addChild (makeChoice (id ("place"), n + "Stereo Placement", placementNames, 0));
         group->addChild (makeBool (id ("gq"), n + "Gain-Q Interaction", false));
@@ -143,6 +171,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
         group->addChild (makeFloat (id ("depth"), n + "Depth", linear (0.0f, 100.0f, 0.01f), 0.0f, percentAttributes()));
         layout.add (std::move (group));
     }
+
+    // Added after 0.2.8 (at the end, version hint 2). Off = the cuts older versions had: what a session or preset without it gets.
+    layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { ids::analogCuts, 2 }, "Analog Cuts", false));
 
     return layout;
 }

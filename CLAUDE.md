@@ -12,6 +12,12 @@ Plugin-specific notes:
 - Parameters: `Source/Params.*`. IDs are permanent. 24 fixed band slots `b<n>_<suffix>` with a `used` flag;
   adding / removing a band = setting `used` (undoable, see `StEqProcessor::addBand / removeBand`).
 - Filter maths lives in the shell (`st::dsp::eq`, analog prototypes + analog-matched biquads, `EqCascade`).
+- Q as shown and typed: shelves and cuts count relative to their flat setting (`shownQ` / `storedQ` in Params: stored 0.7071
+  = shown 1.00), the other shapes as stored. Only text converts (parameter text, too, by the band's shape); state, automation,
+  presets and DSP use the stored Q. A user changing a shape goes through `StEqProcessor::setBandShape` (keeps the number).
+- Low / high cuts: `analog_cuts` (settings menu) picks the shell's `CutStyle::analog` (exact at the corner and at 20 kHz) or
+  the bilinear cuts of 0.2.8 and earlier. Its default is off, so older sessions and presets sound as they did; new
+  instances (constructor) and factory presets (`prepareState`) switch it on. Natural Phase uses `matched` either way.
 - DSP: `Source/dsp/Engine.*` — Zero Latency (IIR), Natural Phase (IIR + short correction FIR), Linear Phase
   (FIR of the analog magnitude, dynamic bands as IIR deltas). FIRs and auto gain are computed off the audio
   thread by `Source/dsp/FirWorker.*` and swapped lock-free into `st::dsp::PartitionedConvolver`.

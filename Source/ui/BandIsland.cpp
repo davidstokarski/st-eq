@@ -361,8 +361,8 @@ void IslandButton::paintButton (juce::Graphics& g, bool, bool)
 }
 
 //==============================================================================
-ShapeButton::ShapeButton (juce::RangedAudioParameter& p, juce::UndoManager& um, juce::Colour c)
-    : undo (um), attachment (p, [this] (float v) { index = juce::roundToInt (v); repaint(); }, &um), colour (c)
+ShapeButton::ShapeButton (StEqProcessor& p, int b, juce::Colour c)
+    : proc (p), band (b), attachment (p.bandParam (b, "shape"), [this] (float v) { index = juce::roundToInt (v); repaint(); }, &p.undoManager), colour (c)
 {
     attachment.sendInitialUpdate();
     setTooltip ("Filter shape (wheel to step)");
@@ -371,8 +371,8 @@ ShapeButton::ShapeButton (juce::RangedAudioParameter& p, juce::UndoManager& um, 
 
 void ShapeButton::setIndex (int i)
 {
-    undo.beginNewTransaction ("Shape");
-    attachment.setValueAsCompleteGesture ((float) juce::jlimit (0, shapeNames.size() - 1, i));
+    proc.undoManager.beginNewTransaction ("Shape");
+    proc.setBandShape (band, (Shape) juce::jlimit (0, shapeNames.size() - 1, i));
 }
 
 void ShapeButton::paint (juce::Graphics& g)
@@ -463,9 +463,11 @@ BandPanel::BandPanel (StEqProcessor& p, int b, int selected, bool expand) : proc
 
     scale = std::make_unique<st::FrequencyScale> (P ("freq"), P ("q"), um);
     scale->setColour (col);
+    scale->getShownQ = [this] (float q) { return shownQ (proc.getBand (band).shape, q); };
+    scale->getDefaultQ = [this] { return storedQ (proc.getBand (band).shape, 1.0f); };
     addAndMakeVisible (*scale);
 
-    shape = std::make_unique<ShapeButton> (P ("shape"), proc.undoManager, col);
+    shape = std::make_unique<ShapeButton> (proc, band, col);
     placement = std::make_unique<PlacementButton> (P ("place"), proc.undoManager, col);
     slope = std::make_unique<SlopeBox> (P ("slope"), um);
     slope->setTooltip ("Filter slope (mouse wheel over a cut filter's dot steps it)");

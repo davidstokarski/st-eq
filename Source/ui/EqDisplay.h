@@ -181,6 +181,7 @@ private:
     float gainScale = 1.0f;
     int procMode = 0;
     double sampleRate = 48000.0;
+    bool analogCuts = false;
     std::array<float, kMaxBands> liveDyn {};
     std::array<std::array<float, SpectralDynamics::kGrid>, kMaxBands> specAmount {};   // spectral bands: live amount per grid frequency
     std::array<int, kMaxBands> specVersion {};

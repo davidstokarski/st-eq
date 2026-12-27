@@ -16,7 +16,7 @@ juce::PopupMenu makeShapeMenu (int currentShape);
 class ShapeButton : public juce::Component, public juce::SettableTooltipClient
 {
 public:
-    ShapeButton (juce::RangedAudioParameter&, juce::UndoManager&, juce::Colour tint = {});
+    ShapeButton (StEqProcessor&, int band, juce::Colour tint = {});
     void paint (juce::Graphics&) override;
     void mouseEnter (const juce::MouseEvent&) override { repaint(); }
     void mouseExit (const juce::MouseEvent&) override { repaint(); }
@@ -24,7 +24,8 @@ public:
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
 private:
-    juce::UndoManager& undo;
+    StEqProcessor& proc;
+    const int band;
     juce::ParameterAttachment attachment;
     juce::Colour colour;
     int index = 0;

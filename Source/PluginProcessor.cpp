@@ -18,6 +18,14 @@ StEqProcessor::StEqProcessor()
 {
     refs.bind (apvts);
     registerFactoryPresets (presets);
+    // A new instance has the analog cuts. The parameter's default is off, for sessions and presets from before there was a choice.
+    // Nobody has changed anything by that: it is no undo step, and the preset isn't modified.
+    if (auto* p = apvts.getParameter (ids::analogCuts)) p->setValueNotifyingHost (1.0f);
+    apvts.copyState();   // (takes the value into the state now, not with the timer)
+    undoManager.clearUndoHistory();
+    std::vector<float> fresh;
+    for (auto* p : getParameters()) fresh.push_back (p->getValue());
+    presets.slotRestored (fresh);
     // 3D mode is the instance's display / depth setting, not part of the sound: presets and A/B leave it alone
     presets.keepParameters = { ids::mode3d };
     ab.keepParameters = { ids::mode3d };
@@ -186,6 +194,7 @@ void StEqProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
         g.character = (Character) juce::jlimit (0, 2, refs.character.getInt());
         g.bypass = refs.bypass.getBool();
         g.panMidSide = refs.panMode.getInt() == 1;
+        g.analogCuts = refs.analogCuts.getBool();
 
         const bool scaleChanged = ! juce::exactlyEqual (g.gainScale, engine.getGainScale());
         engine.setGlobal (g);
@@ -229,6 +238,22 @@ void StEqProcessor::setValue (const juce::String& id, float plain)
 void StEqProcessor::setBandValue (int band, const juce::String& suffix, float plain)
 {
     setValue (ids::band (band, suffix), plain);
+}
+
+void StEqProcessor::setBandShape (int band, Shape shape)
+{
+    const auto p = getBand (band);
+    if (p.shape == shape) return;
+    const float q = storedQ (shape, shownQ (p.shape, p.q));
+    setBandValue (band, "shape", (float) (int) shape);
+    if (! juce::exactlyEqual (q, p.q)) setBandValue (band, "q", q);
+}
+
+/** Factory presets (Init, too) are this version's: they have the analog cuts. */
+void StEqProcessor::prepareState (juce::ValueTree& state, const juce::ValueTree&, Origin origin) const
+{
+    if (origin != Origin::factoryPreset) return;
+    if (auto p = state.getChildWithProperty ("id", ids::analogCuts); p.isValid()) p.setProperty ("value", 1.0f, nullptr);
 }
 
 int StEqProcessor::addBand (Shape shape, float freq, float gain, float q, int slope, Placement place, bool newTransaction)

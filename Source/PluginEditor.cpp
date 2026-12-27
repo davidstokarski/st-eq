@@ -20,6 +20,15 @@ StEqEditor::StEqEditor (StEqProcessor& p)
             if (! on) safe->display.setView (steq::EqDisplay::View::threeD);
         });
 
+        // cuts that keep the analog slope up to 20 kHz (saved with the session; those from older versions have it off)
+        const bool analog = proc.refs.analogCuts.getBool();
+        m.addItem ("Analog Low / High Cuts", true, analog, [safe = juce::Component::SafePointer<StEqEditor> (this), analog]
+        {
+            if (safe == nullptr) return;
+            safe->proc.undoManager.beginNewTransaction ("Analog cuts");
+            safe->proc.setValue (steq::ids::analogCuts, analog ? 0.0f : 1.0f);
+        });
+
         // the band island's frequency scale: the user's settings, shared by every ST EQ (open ones follow at once)
         juce::PopupMenu scale;
         const auto settings = getScaleSettings();

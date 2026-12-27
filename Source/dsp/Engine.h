@@ -9,6 +9,7 @@ struct GlobalSettings
 {
     float outGainDb = 0.0f, pan = 0.0f, gainScale = 1.0f;
     bool autoGain = false, phaseInvert = false, bypass = false, panMidSide = false;
+    bool analogCuts = false;   // low / high cuts keep the analog slope up to 20 kHz (off: bilinear, as up to 0.2.8)
     Character character = Character::clean;
 };
 

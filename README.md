@@ -33,7 +33,9 @@ or copy `ST EQ.vst3` to `~/.vst3/`.
 
 - **24 bands**, 10 shapes: Bell, Low / High Shelf, Low / High Cut, Notch, Band Pass, Tilt Shelf, Flat Tilt, All Pass
 - Slopes 6–96 dB/oct plus Brickwall for every shape that has a slope; resonant cuts and shelves; Gain-Q interaction
-- **Analog-matched filters**: no cramping near Nyquist in Zero Latency mode
+- **Analog-matched filters**: no cramping near Nyquist in Zero Latency mode; low / high cuts keep the analog slope up to
+  20 kHz (settings menu > Analog Low / High Cuts; sessions from 0.2.8 and earlier keep the cuts they were made with)
+- **Q 1.00 is flat** for every shelf and cut; changing a band's shape keeps its Q reading
 - **Processing modes**: Zero Latency, Natural Phase (analog magnitude *and* phase, ~2.7 ms latency at 48 kHz),
   Linear Phase (Low … Maximum resolution, 4k–64k taps)
 - **Per-band stereo placement**: stereo, left, right, mid, side — split a band into L/R or M/S pairs in one click
@@ -70,7 +72,7 @@ or copy `ST EQ.vst3` to `~/.vst3/`.
 
 | Action | Gesture |
 |---|---|
-| Create a band | double-click the display (far left / right = cuts, below the range = notch), or drag the curve (ends = shelves) |
+| Create a band | double-click the display (far left / right = cuts, next to them = shelves, below the range = notch), or drag the curve (ends = shelves) |
 | Move / gain | drag a dot (Shift = fine, Alt = lock axis); multiple selected bands move together |
 | Q | drag the ends of the bracket on the island's scale, mouse wheel over a dot (cut filters: slope steps), Cmd-drag |
 | Frequency | drag the island's scale like a tape, or scroll on it (Shift = fine, and between notes); double-click to type |

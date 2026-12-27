@@ -177,7 +177,7 @@ void Engine::setBand (int index, const BandParams& p) noexcept
 
 void Engine::setGlobal (const GlobalSettings& g) noexcept
 {
-    if (! juce::exactlyEqual (g.gainScale, global.gainScale))
+    if (! juce::exactlyEqual (g.gainScale, global.gainScale) || g.analogCuts != global.analogCuts)
         for (auto& b : bands) b.designDirty = true;
     global = g;
 }
@@ -312,7 +312,7 @@ void Engine::updateBandDesign (Band& b, bool glide) noexcept
 {
     const float dyn = b.dynamic && ! b.spectral ? b.dynDb : 0.0f;
     // natural phase: analog-matched cuts (their error stays bounded, so the correction FIR can make them analog)
-    const auto style = config.mode == ProcMode::naturalPhase ? eq::CutStyle::matched : eq::CutStyle::bilinear;
+    const auto style = config.mode == ProcMode::naturalPhase ? eq::CutStyle::matched : global.analogCuts ? eq::CutStyle::analog : eq::CutStyle::bilinear;
     b.filter.setDesign (eq::designDigital (makeSpec (b.params, global.gainScale, dyn), sampleRate, style), glide);
     b.designedDyn = dyn;
     b.designDirty = false;

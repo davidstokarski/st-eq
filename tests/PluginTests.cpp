@@ -365,14 +365,15 @@ static void testResponseSweep (StEqProcessor& p)
                     const double hz = 40.0 * std::pow (0.45 * fs / 40.0, k / 47.0);
                     const double ana = analogDb (p, hz);
                     if (ana < -12.0) continue;
-                    // zero latency cuts are bilinear (neat at any cutoff): they match up to the corner and fall away
-                    // faster than the analog past it (towards Nyquist), never above it
+                    // zero latency cuts follow the analog curve up to 20 kHz, only the skirt of a low cut far up falls away
+                    // faster, never above it
+                    if (m.mode == ProcMode::zeroLatency && shape == Shape::highCut && hz > 20000.0) continue;
                     const bool zlCut = m.mode == ProcMode::zeroLatency && (shape == Shape::highCut || shape == Shape::lowCut);
-                    const bool pastCorner = shape == Shape::highCut ? hz > f : hz < f;
+                    const bool pastCorner = shape == Shape::lowCut && f > 5000.0f && hz < f;
                     const double dig = magAt (h[0], hz, fs);
                     const double err = zlCut && pastCorner ? juce::jmax (0.0, dig - ana) : std::abs (dig - ana);
                     // linear phase below 150 Hz: FIR length limits sharp low resonances at Medium resolution
-                    // (bilinear cuts with a corner high up bend the knee a little: 2 dB there)
+                    // (cuts with a corner high up bend the knee a little: 2 dB there)
                     const double tol = zlCut && f > 0.15 * fs ? 2.0
                                      : hz > 0.2 * fs ? m.tolHigh : (m.mode == ProcMode::linearPhase && hz < 150.0 ? 1.2 : m.tolLow);
                     if (err / tol > worst)
@@ -397,10 +398,14 @@ static void testResponseSweep (StEqProcessor& p)
 static void testAutomationClicks (StEqProcessor& p)
 {
     std::cout << "Automation (no clicks while sweeping)\n";
-    struct Case { const char* what; Shape shape; float sineHz, gain, q; int slope; float f0, f1; bool dynamic; };
+    struct Case { const char* what; Shape shape; float sineHz, gain, q; int slope; float f0, f1; bool dynamic; bool analogCuts = true; };
     const Case cases[] = {
         { "high cut 24 dB/oct Q1 swept 21k..9k", Shape::highCut, 12000.0f, 0.0f, 1.0f, 3, 21000.0f, 9000.0f, false },
         { "high cut 48 dB/oct swept 20k..2k", Shape::highCut, 3000.0f, 0.0f, 0.71f, 6, 20000.0f, 2000.0f, false },
+        { "high cut 96 dB/oct swept 30k..2k", Shape::highCut, 3000.0f, 0.0f, 0.71f, 8, 30000.0f, 2000.0f, false },
+        { "low cut 96 dB/oct swept 20..2k", Shape::lowCut, 3000.0f, 0.0f, 0.71f, 8, 20.0f, 2000.0f, false },
+        { "earlier high cut 24 dB/oct Q1 swept 21k..9k", Shape::highCut, 12000.0f, 0.0f, 1.0f, 3, 21000.0f, 9000.0f, false, false },
+        { "earlier high cut 48 dB/oct swept 20k..2k", Shape::highCut, 3000.0f, 0.0f, 0.71f, 6, 20000.0f, 2000.0f, false, false },
         { "high shelf +9 dB swept 19k..6k", Shape::highShelf, 10000.0f, 9.0f, 0.71f, 1, 19000.0f, 6000.0f, false },
         { "bell +12 dB Q2 swept 19k..5k", Shape::bell, 9000.0f, 12.0f, 2.0f, 1, 19000.0f, 5000.0f, false },
         { "dynamic bell 16k", Shape::bell, 15000.0f, 0.0f, 1.5f, 1, 16000.0f, 16000.0f, true },
@@ -412,6 +417,7 @@ static void testAutomationClicks (StEqProcessor& p)
         for (const auto& c : cases)
         {
             clearBands (p);
+            setParam (p, ids::analogCuts, c.analogCuts ? 1.0f : 0.0f);
             const int b = p.addBand (c.shape, c.f0, c.gain, c.q, c.slope);
             if (c.dynamic) { setParam (p, ids::band (b, "dyn_range"), -12.0f); setParam (p, ids::band (b, "dyn_auto"), 0.0f); setParam (p, ids::band (b, "dyn_thresh"), -40.0f); }
             juce::AudioBuffer<float> buf (2, 64);
@@ -1228,6 +1234,15 @@ static void testIsland (StEqProcessor& p)
         s.mouseDown (m.ev (g2, MK (MK::leftButtonModifier | MK::altModifier)));
         s.mouseUp (m.ev (g2, {}));
         check (std::abs (p.getBand (b).q - 1.0f) < 0.01f, "scale: Alt-click on a grip resets Q");
+        p.setBandValue (b, "shape", (float) (int) Shape::lowShelf);
+        p.setBandValue (b, "q", 2.0f);
+        frames (20);
+        const auto g3 = s.getGripPosition (1);
+        s.mouseDown (m.ev (g3, MK (MK::leftButtonModifier | MK::altModifier)));
+        s.mouseUp (m.ev (g3, {}));
+        check (std::abs (p.getBand (b).q - 0.70711f) < 1.0e-3f, "scale: ... to the flat Q of a shelf (" + juce::String (p.getBand (b).q, 3) + ")");
+        p.setBandShape (b, Shape::bell);
+        frames (20);
         for (float q : { 0.025f, 0.3f, 1.0f, 7.0f, 40.0f })
             check (std::abs (Scale::qForHalfWidth (Scale::halfWidthOctaves (q)) / q - 1.0f) < 1.0e-3f, "scale: bracket width <-> Q " + juce::String (q, 3));
     }
@@ -2136,6 +2151,9 @@ static void testStoredPictures (StEqProcessor& p)
     auto settings = usual;
     settings.rangeIndex = settings.rangeIndex == 0 ? 1 : 0;
     d.setAnalyzer (settings);                                              same ("another analyser range");
+    p.setBandShape (3, Shape::highCut);                                    same ("another shape");
+    setParam (p, ids::analogCuts, 0.0f);                                   same ("the earlier cuts");
+    setParam (p, ids::analogCuts, 1.0f);                                   same ("the analog cuts");
     setParam (p, ids::band (2, "place"), 1.0f);                            same ("a band on one channel");
     d.setPiano (true);                                                     same ("the keyboard");
     d.setPiano (false);                                                    same ("no keyboard");
@@ -2153,6 +2171,132 @@ static void testStoredPictures (StEqProcessor& p)
     clearBands (p);
     p.presets.loadPreset (0);
     for (auto* key : { "selection", "view3d", "camYaw", "camPitch" }) p.uiState.removeProperty (key, nullptr);
+}
+
+/** Low / high cuts and the Q scale (GitHub issues 4 and 5): Q 1.00 is flat for every shelf and cut, a changed shape keeps the
+    number, cuts keep the analog slope up to 20 kHz at every slope, and nothing from before the choice sounds different. */
+static void testCuts()
+{
+    std::cout << "Cuts, shelves and the Q scale\n";
+    StEqProcessor p;
+    p.setPlayConfigDetails (2, 2, 48000.0, 512);
+    p.prepareToPlay (48000.0, 512);
+    auto& cuts = p.param (ids::analogCuts);
+    const auto db = [] (double v) { return juce::String (v, 2); };
+
+    // who gets the analog cuts
+    check (p.refs.analogCuts.getBool() && juce::exactlyEqual (cuts.getDefaultValue(), 0.0f), "a new instance has the analog cuts; the parameter's default is off");
+    check (! p.presets.isModified() && p.presets.getCurrentName() == "Init", "that doesn't mark a new instance as changed (" + p.presets.getCurrentName() + ")");
+    st::pumpMessages (0.1);
+    check (! p.undoManager.canUndo(), "... and leaves nothing to undo");
+    p.presets.loadPreset (1);
+    check (p.refs.analogCuts.getBool() && ! p.presets.isModified(), "factory presets have the analog cuts");
+    p.presets.loadPreset (0);
+    check (p.refs.analogCuts.getBool(), "Init has the analog cuts");
+    {
+        juce::MemoryBlock mb;
+        p.getStateInformation (mb);
+        auto xml = juce::AudioProcessor::getXmlFromBinary (mb.getData(), (int) mb.getSize());
+        auto* s = xml->getChildByName ("STATE");
+        StEqProcessor now, old;
+        setParam (now, ids::analogCuts, 0.0f);
+        now.setStateInformation (mb.getData(), (int) mb.getSize());
+        check (now.refs.analogCuts.getBool(), "a session keeps the analog cuts");
+        s->removeChildElement (s->getChildByAttribute ("id", ids::analogCuts), true);
+        juce::MemoryBlock before;
+        juce::AudioProcessor::copyXmlToBinary (*xml, before);
+        old.setStateInformation (before.getData(), (int) before.getSize());
+        check (! old.refs.analogCuts.getBool(), "a session from before the choice keeps the cuts it had");
+        juce::MemoryBlock again;
+        old.getStateInformation (again);
+        StEqProcessor reopened;
+        reopened.setStateInformation (again.getData(), (int) again.getSize());
+        check (! reopened.refs.analogCuts.getBool(), "... also once it is saved again");
+    }
+
+    // the high cut of issue 5: 16 kHz, the level at 20 kHz
+    for (const auto& [slope, analog, bilinear] : { std::tuple { 1, -5.37, -13.53 }, std::tuple { 3, -8.43, -26.68 } })
+        for (bool on : { true, false })
+        {
+            clearBands (p);
+            setParam (p, ids::analogCuts, on ? 1.0f : 0.0f);
+            p.addBand (Shape::highCut, 16000.0f, 0.0f, 0.70710678f, slope);
+            const double level = magAt (impulse (p, 16384)[0], 20000.0, 48000.0);
+            check (std::abs (level - (on ? analog : bilinear)) < 0.05, juce::String (on ? "analog" : "earlier") + " high cut 16 kHz, " + slopeNames[slope] + ": " + db (level) + " dB at 20 kHz");
+        }
+    setParam (p, ids::analogCuts, 1.0f);
+
+    // every slope is as steep as it says, up to 96 dB/oct and the brickwall
+    for (auto shape : { Shape::lowCut, Shape::highCut })
+        for (int slope = 0; slope < slopeNames.size(); ++slope)
+        {
+            clearBands (p);
+            p.addBand (shape, 2000.0f, 0.0f, 0.70710678f, slope);
+            const auto h = impulse (p, 16384);
+            const double octave = shape == Shape::lowCut ? 0.5 : 2.0;
+            const double corner = magAt (h[0], 2000.0, 48000.0), one = magAt (h[0], 2000.0 * octave, 48000.0), pass = magAt (h[0], 2000.0 / (octave * octave), 48000.0);
+            const double want = -10.0 * std::log10 (1.0 + std::pow (2.0, 2.0 * slopeToOrder (slope)));
+            check (std::abs (corner + 3.01) < 0.05 && std::abs (one - want) < 0.03 * -want + 0.1 && std::abs (pass) < 0.3,
+                   shapeNames[(int) shape] + " " + slopeNames[slope] + ": " + db (corner) + " dB at the corner, " + db (one) + " an octave on (" + db (want) + ")");
+        }
+    check (slopeNames.contains ("96 dB/oct") && p.param (ids::band (0, "slope")).getAllValueStrings().contains ("96 dB/oct"), "cuts go up to 96 dB/oct");
+
+    // Q 1.00 as shown and typed is flat for shelves and cuts; a changed shape keeps the number
+    for (auto shape : { Shape::lowShelf, Shape::highShelf, Shape::tiltShelf, Shape::lowCut, Shape::highCut })
+        for (int slope : { 1, 3, 8 })
+        {
+            clearBands (p);
+            const int b = p.addBand (Shape::bell, 1000.0f, 6.0f, 1.0f, slope);
+            auto& q = p.param (ids::band (b, "q"));
+            p.setBandShape (b, shape);
+            const juce::String name = shapeNames[(int) shape] + " " + slopeNames[slope];
+            check (p.getBand (b).shape == shape && std::abs (p.getBand (b).q - 0.70711f) < 1.0e-4f, name + ": a new bell's Q is neutral once it is a shelf or cut");
+            check (q.getCurrentValueAsText().getFloatValue() == 1.0f, name + ": and still reads 1.00 (" + q.getCurrentValueAsText() + ")");
+            q.setValueNotifyingHost (q.getValueForText ("1.0"));
+            const auto a = st::dsp::eq::designAnalog (makeSpec (p.getBand (b), 1.0f));
+            double lo = 1.0e9, hi = -1.0e9;
+            for (double f = 5.0; f < 100000.0; f *= 1.05) { lo = juce::jmin (lo, a.magnitudeDb (f)); hi = juce::jmax (hi, a.magnitudeDb (f)); }
+            const bool cut = shape == Shape::lowCut || shape == Shape::highCut, tilt = shape == Shape::tiltShelf;
+            const double top = cut ? 0.0 : tilt ? 3.0 : 6.0, bottom = tilt ? -3.0 : 0.0;
+            check (hi < top + 0.01 && (cut || lo > bottom - 0.01), name + ": no bump at Q 1.0 (" + db (hi - top) + (cut ? juce::String() : ", " + db (lo - bottom)) + " dB over / under)");
+            p.setBandShape (b, Shape::bell);
+            check (std::abs (p.getBand (b).q - 1.0f) < 1.0e-4f, name + ": back to a bell, the same Q");
+        }
+    check (std::abs (storedQ (Shape::lowCut, 1000.0f) - 40.0f) < 1.0e-3f && std::abs (storedQ (Shape::lowCut, 0.001f) - 0.025f) < 1.0e-6f, "typed Q stays in range");
+
+    // one undo step takes back shape and Q
+    {
+        clearBands (p);
+        const int b = p.addBand (Shape::bell, 1000.0f, 6.0f, 1.0f);
+        st::pumpMessages (0.05);
+        p.undoManager.beginNewTransaction ("Shape");
+        p.setBandShape (b, Shape::lowShelf);
+        st::pumpMessages (0.05);
+        p.undoManager.undo();
+        st::pumpMessages (0.05);
+        check (p.getBand (b).shape == Shape::bell && std::abs (p.getBand (b).q - 1.0f) < 1.0e-4f, "undo takes a changed shape and its Q back together");
+    }
+
+    // double-clicking the display: shelves between the cuts and the bells, all of them flat
+    {
+        clearBands (p);
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+        ed->setSize (StEqEditor::designWidth, StEqEditor::designHeight);
+        auto& d = dynamic_cast<StEqEditor*> (ed.get())->getDisplay();
+        d.setDisplayRange (2);
+        MouseSim m { d, {} };
+        for (const auto& [hz, shape] : { std::pair { 15.0f, Shape::lowCut }, std::pair { 32.0f, Shape::lowShelf }, std::pair { 1000.0f, Shape::bell },
+                                         std::pair { 13500.0f, Shape::highShelf }, std::pair { 20000.0f, Shape::highCut } })
+        {
+            clearBands (p);
+            d.select (-1);
+            d.syncFromParameters();
+            m.doubleClick ({ hzToX (d, hz), d.yForDb (5.0f) });
+            const auto b = p.getBand (0);
+            check (p.getNumUsedBands() == 1 && b.shape == shape && std::abs (shownQ (b.shape, b.q) - 1.0f) < 0.001f,
+                   "double-click at " + juce::String (hz, 0) + " Hz makes a flat " + shapeNames[(int) shape] + " (" + shapeNames[(int) b.shape] + ", Q " + db (shownQ (b.shape, b.q)) + ")");
+        }
+    }
 }
 
 int runStateCompat (int& numChecks);   // StateCompat.cpp
@@ -2181,6 +2325,7 @@ static int runTests (const juce::StringArray& only)
     if (part ("island"))       testIsland (p);
     if (part ("display3d"))    testDisplay3D (p);
     if (part ("mode3d"))       testMode3dDefaults();
+    if (part ("cuts"))         testCuts();
     if (part ("pictures"))     testStoredPictures (p);
     if (part ("instances"))    testInstancesAndOutput (p);
     if (part ("monkey"))       testUiMonkey (p);
