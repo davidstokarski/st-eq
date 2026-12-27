@@ -18,6 +18,7 @@ namespace
     there the limit only catches something badly wrong. */
 double paintTimeSlack() { return juce::SystemStats::getEnvironmentVariable ("CI", {}).isNotEmpty() ? 3.0 : 1.0; }
 
+// Instances live on the heap in these tests: several of them on the stack are too much for the 1 MB a Windows program has.
 int failures = 0, checks = 0;
 void check (bool ok, const juce::String& what)
 {
@@ -1682,7 +1683,8 @@ static void testDisplay3D (StEqProcessor& p)
 static void testMode3dDefaults()
 {
     std::cout << "3D mode defaults and presets\n";
-    StEqProcessor q;
+    auto qOwner = std::make_unique<StEqProcessor>();
+    auto& q = *qOwner;
     q.setPlayConfigDetails (2, 2, 48000.0, 512);
     q.prepareToPlay (48000.0, 512);
     check (q.refs.is3D(), "3D mode is on by default");
@@ -1706,7 +1708,8 @@ static void testMode3dDefaults()
     // a session saved with 3D off comes back off (the setting is in the session, just not in presets)
     juce::MemoryBlock mb;
     q.getStateInformation (mb);
-    StEqProcessor r;
+    auto rOwner = std::make_unique<StEqProcessor>();
+    auto& r = *rOwner;
     r.setStateInformation (mb.getData(), (int) mb.getSize());
     check (! r.refs.is3D(), "session restore keeps 3D mode off");
 }
@@ -2189,7 +2192,8 @@ static void testStoredPictures (StEqProcessor& p)
 static void testCuts()
 {
     std::cout << "Cuts, shelves and the Q scale\n";
-    StEqProcessor p;
+    auto pOwner = std::make_unique<StEqProcessor>();
+    auto& p = *pOwner;
     p.setPlayConfigDetails (2, 2, 48000.0, 512);
     p.prepareToPlay (48000.0, 512);
     auto& cuts = p.param (ids::analogCuts);
@@ -2209,7 +2213,10 @@ static void testCuts()
         p.getStateInformation (mb);
         auto xml = juce::AudioProcessor::getXmlFromBinary (mb.getData(), (int) mb.getSize());
         auto* s = xml->getChildByName ("STATE");
-        StEqProcessor now, old;
+        auto nowOwner = std::make_unique<StEqProcessor>();
+        auto& now = *nowOwner;
+        auto oldOwner = std::make_unique<StEqProcessor>();
+        auto& old = *oldOwner;
         setParam (now, ids::analogCuts, 0.0f);
         now.setStateInformation (mb.getData(), (int) mb.getSize());
         check (now.refs.analogCuts.getBool(), "a session keeps the analog cuts");
@@ -2220,7 +2227,8 @@ static void testCuts()
         check (! old.refs.analogCuts.getBool(), "a session from before the choice keeps the cuts it had");
         juce::MemoryBlock again;
         old.getStateInformation (again);
-        StEqProcessor reopened;
+        auto reopenedOwner = std::make_unique<StEqProcessor>();
+        auto& reopened = *reopenedOwner;
         reopened.setStateInformation (again.getData(), (int) again.getSize());
         check (! reopened.refs.analogCuts.getBool(), "... also once it is saved again");
     }
@@ -2334,7 +2342,8 @@ static void testBellSlopes()
         return before;
     };
 
-    StEqProcessor p;
+    auto pOwner = std::make_unique<StEqProcessor>();
+    auto& p = *pOwner;
     ready (p);
     check (p.refs.bellSlopes.getBool() && juce::exactlyEqual (p.param (ids::bellSlopes).getDefaultValue(), 0.0f), "a new instance has bell slopes; the parameter's default is off");
     st::pumpMessages (0.1);
@@ -2367,7 +2376,10 @@ static void testBellSlopes()
         const auto plain = older (p);
         for (int b = 0; b < 4; ++b) setParam (p, ids::band (b, "slope"), (float) (3 + 2 * b));
         const auto junk = older (p);
-        StEqProcessor a, b;
+        auto aOwner = std::make_unique<StEqProcessor>();
+        auto& a = *aOwner;
+        auto bOwner = std::make_unique<StEqProcessor>();
+        auto& b = *bOwner;
         ready (a); ready (b);
         a.setStateInformation (plain.getData(), (int) plain.getSize());
         b.setStateInformation (junk.getData(), (int) junk.getSize());
@@ -2383,7 +2395,8 @@ static void testBellSlopes()
         // saved again and opened again it is still an older session
         juce::MemoryBlock again;
         b.getStateInformation (again);
-        StEqProcessor c;
+        auto cOwner = std::make_unique<StEqProcessor>();
+        auto& c = *cOwner;
         c.setStateInformation (again.getData(), (int) again.getSize());
         check (! c.refs.bellSlopes.getBool(), "... also once it is saved again" + name);
 
@@ -2422,20 +2435,23 @@ static void testBellSlopes()
         p.addBand (Shape::bell, 500.0f, 6.0f, 1.0f, 6);
         p.addBand (Shape::bell, 2000.0f, 6.0f, 1.0f, 1);
         const auto text = p.bandsToText ({ 0, 1 });
-        StEqProcessor q;
+        auto qOwner = std::make_unique<StEqProcessor>();
+        auto& q = *qOwner;
         ready (q);
         setParam (q, ids::bellSlopes, 0.0f);
         q.addBand (Shape::bell, 100.0f, 3.0f, 1.0f);
         setParam (q, ids::band (0, "slope"), 8.0f);
         q.pasteBands (text);
         check (q.refs.bellSlopes.getBool() && q.getBand (0).slope == 1 && q.getBand (1).slope == 6 && q.getBand (2).slope == 1, "a steep bell pasted into an older session stays steep, the bell that was there classic");
-        StEqProcessor r;
+        auto rOwner = std::make_unique<StEqProcessor>();
+        auto& r = *rOwner;
         ready (r);
         r.pasteBands (text.replace (" bell_slopes=\"1\"", ""));
         check (r.getNumUsedBands() == 2 && r.getBand (0).slope == 1 && rawSlope (r, 0) == 1, "a bell copied in an older version is pasted as the classic one");
         setParam (q, ids::bellSlopes, 0.0f);
         setParam (q, ids::band (0, "slope"), 8.0f);
-        StEqProcessor t;
+        auto tOwner = std::make_unique<StEqProcessor>();
+        auto& t = *tOwner;
         ready (t);
         t.pasteBands (q.bandsToText ({ 0 }));
         check (t.getBand (0).slope == 1, "a bell copied from an older session is pasted as it sounds");
@@ -2486,7 +2502,8 @@ static void testBellSlopes()
 static void testBellResponses()
 {
     std::cout << "Bell slopes: responses\n";
-    StEqProcessor p;
+    auto pOwner = std::make_unique<StEqProcessor>();
+    auto& p = *pOwner;
     p.setPlayConfigDetails (2, 2, 48000.0, 512);
     const auto db = [] (double v) { return juce::String (v, 2); };
     struct M { ProcMode mode; double tol; };
@@ -2635,6 +2652,7 @@ int runStateCompat (int& numChecks);   // StateCompat.cpp
 /** All tests, or the parts named (--only responses,display3d): parts can run side by side. */
 static int runTests (const juce::StringArray& only)
 {
+    std::cout << std::unitbuf;   // shown up to the end even if something crashes
     juce::ScopedJuceInitialiser_GUI gui;
     auto proc = std::make_unique<StEqProcessor>();
     auto& p = *proc;
@@ -3059,7 +3077,8 @@ int runVideoRender (int argc, char** argv);   // VideoRender.cpp
 static int runLoad (const juce::StringArray& args)
 {
     juce::ScopedJuceInitialiser_GUI gui;
-    StEqProcessor p;
+    auto pOwner = std::make_unique<StEqProcessor>();
+    auto& p = *pOwner;
     p.setPlayConfigDetails (2, 2, 48000.0, 512);
     p.prepareToPlay (48000.0, 512);
     st::LoadTest load (p);

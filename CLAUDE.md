@@ -74,7 +74,7 @@ Plugin-specific notes:
   the direction is also read as each drag or scroll starts (`FrequencyScale::getDirection`). Test: "the scale's
   settings (direction, view, settling) are one set for every ST EQ".
 - Saved sessions are a promise: `tests/StateCompat.cpp` (`--state-compat`, also in the full run) loads states, presets and
-  reference audio captured from the released 0.1.0 / 0.1.1 binaries (`tests/fixtures/`, see its README). New parameters
+  reference audio captured from the released 0.1.0 / 0.1.1 / 0.2.9 binaries (`tests/fixtures/`, see its README). New parameters
   go at the end with `ParameterID { id, 2 }` and a default that leaves the sound alone; the editor must not write
   parameters when it opens; never reuse a uiState key. Capture fixtures for each new release.
 - What moves with the sound is drawn anew in each frame: the spectrum, the meter, the total curve while a dynamic band is at
@@ -85,6 +85,7 @@ Plugin-specific notes:
 - Verify: `StEqPluginTests` (responses per mode vs analog, latency, dynamics, stress, state, CPU, UI paint cost; parts by name to run
   side by side: `--only pictures,interaction`, names in `runTests`),
   `StEqPluginTests --snapshot <dir>` (look at the PNGs), `auval -v aufx Steq StAu`.
+  Tests keep `StEqProcessor`s on the heap: a few on the stack overflow the 1 MB of a Windows program (try it here: `ulimit -s 1024`).
 - Website videos: `StEqPluginTests --video <dir> [scene ...]` (`tests/VideoRender.cpp`, on the shell's
   `st_shell/testing/st_video.h`) renders the use-case clips (needs ffmpeg): a synthesized mix plays through the
   processor in real time while a scripted pointer drives the editor's own mouse handlers (with a drawn cursor).

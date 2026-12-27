@@ -2,7 +2,8 @@
 //   CFFIXED_USER_HOME=<empty folder> capture <vst3> <au> <version> <outdir>
 // Only the sound of a session that was captured before:
 //   CFFIXED_USER_HOME=<empty folder> capture --sound <vst3> <session.vst3.gz> <out.f32.gz> [<parameter to switch on, by name> ...]
-// The preset / A-B states come from clicks in the 0.1.x header: a later header needs other coordinates (look at <version>-editor.png).
+// The preset / A-B states come from clicks in the 0.1.x header, which still fit 0.2.9: a later one may need other coordinates
+// (look at <version>-editor.png).
 #import <AppKit/AppKit.h>
 #include <AudioToolbox/AudioToolbox.h>
 #include <dlfcn.h>
@@ -278,6 +279,28 @@ int main (int argc, char** argv)
     }
     states.push_back ({ "mix", h->component() });
 
+    // from 0.2.9 on: steep bells and the analog cuts, zero latency (their sound is kept, too)
+    if (names.contains ("Bell Slopes"))
+    {
+        h = std::make_unique<Host> (vst3); params = h->p->getParameters();
+        h->set (idx ("Bell Slopes"), 1.0f); h->set (idx ("Analog Cuts"), 1.0f);
+        int b = 0;
+        for (auto& [shape, f, g, q, slope] : std::initializer_list<std::array<const char*, 5>> {
+                 { "Low Cut", "40", "0", "1", "48 dB/oct" }, { "Bell", "120", "4", "1", "24 dB/oct" }, { "Bell", "400", "-6", "2", "36 dB/oct" },
+                 { "Bell", "1300", "3", "0.7", "48 dB/oct" }, { "Bell", "3800", "-4", "1.5", "72 dB/oct" }, { "Bell", "9000", "5", "1", "96 dB/oct" },
+                 { "High Cut", "16000", "0", "1", "24 dB/oct" } })
+        {
+            const String p = "Band " + String (++b) + " ";
+            h->set (idx (p + "Used"), 1.0f);
+            setText (p + "Shape", shape); setText (p + "Frequency", f); setText (p + "Gain", g); setText (p + "Q", q); setText (p + "Slope", slope);
+            h->settle();
+            StringArray shown;
+            for (auto* n : { "Shape", "Frequency", "Gain", "Q", "Slope" }) shown.add (params[idx (p + n)]->getText (params[idx (p + n)]->getValue(), 100));
+            std::cout << "  steep " << shown.joinIntoString (", ") << std::endl;
+        }
+        states.push_back ({ "steep", h->component() });
+    }
+
     // preset, A / B and "Save" through the real editor (header buttons clicked)
     h = std::make_unique<Host> (vst3); params = h->p->getParameters();
     {
@@ -353,7 +376,7 @@ int main (int argc, char** argv)
         Host f (vst3); f.load (mb); f.settle();
         reload.push_back (f.values()); latency.push_back (f.p->getLatencySamples());
         Au g (comp); g.load (mb);
-        if (name == "dense_audible" || name == "mix" || name == "preset_b")
+        if (name == "dense_audible" || name == "mix" || name == "preset_b" || name == "steep")
             write (out.getChildFile (ver + "-" + name + ".f32.gz"), soundOf (vst3, mb, bypassedFor (name)));
         int bad = 0; double worst = 0;
         for (int i = 0; i < n - 1; ++i)

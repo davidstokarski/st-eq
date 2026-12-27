@@ -1,5 +1,5 @@
 // Sessions, presets and automation of released versions must come back unchanged: loads states saved by the real
-// 0.1.0 / 0.1.1 binaries (tests/fixtures, see the README there) and compares every parameter, the latency and the sound.
+// 0.1.0 / 0.1.1 and 0.2.9 binaries (tests/fixtures, see the README there) and compares every parameter, the latency and the sound.
 //   StEqPluginTests --state-compat
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
@@ -23,10 +23,23 @@ constexpr float kValueTolerance = 1.0e-6f;
 // Plain values, relative to the size of the value (or of the range, around 0).
 constexpr double kPlainTolerance = 2.0e-6;
 
-const char* const versions[] = { "0.1.0", "0.1.1" };
-const char* const allStates[] = { "default", "dense", "dense_audible", "mix", "preset_a", "preset_b", "preset_saved",
-                                  "sweep000", "sweep010", "sweep025", "sweep050", "sweep075", "sweep090", "sweep100" };
+/** Released versions that share one parameter table. */
+struct Release
+{
+    juce::StringArray versions;     // the last one's sound is the reference
+    juce::String table;             // "<table>-params.csv", "<table>-host.csv", "<table>-<state>.f32.gz"
+    int numParams;
+    juce::String preset;            // the one in the preset_* states
+    bool laterConvolver;            // its convolver came one partition later; the host makes up for what the plug-in reports
+    juce::StringArray states, sounds;
+};
+const juce::StringArray commonStates { "default", "dense", "dense_audible", "mix", "preset_a", "preset_b", "preset_saved",
+                                       "sweep000", "sweep010", "sweep025", "sweep050", "sweep075", "sweep090", "sweep100" };
+juce::StringArray with (juce::StringArray a, const juce::String& s) { a.add (s); return a; }
+const Release release01 { { "0.1.0", "0.1.1" }, "released", 563, "Vocal De-Harsh", true, commonStates, { "dense_audible", "mix", "preset_b" } };
+const Release release029 { { "0.2.9" }, "0.2.9", 565, "Podcast Voice", false, with (commonStates, "steep"), { "dense_audible", "mix", "preset_b", "steep" } };
 
+// Instances live on the heap here: several of them on the stack are too much for the 1 MB a Windows program has.
 int checks = 0, failures = 0;
 void check (bool ok, const juce::String& what)
 {
@@ -106,13 +119,14 @@ struct Released
         std::map<int, juce::String> text;            // percent of the range -> host text
         std::map<juce::String, float> values;        // state -> normalised value the old plug-in had after loading it
     };
+    const Release& release;
     std::vector<Param> params;                       // in host order (without the VST3 wrapper's own bypass)
     std::map<juce::String, int> latency;
     std::vector<juce::uint32> auList;
 
-    Released()
+    explicit Released (const Release& rel) : release (rel)
     {
-        auto lines = juce::StringArray::fromLines (fixture ("released-params.csv").toString());
+        auto lines = juce::StringArray::fromLines (fixture (release.table + "-params.csv").toString());
         const auto head = csvRow (lines[0]);
         for (int l = 1; l < lines.size(); ++l)
         {
@@ -130,10 +144,14 @@ struct Released
             p.steps = at ("steps").getIntValue();
             for (int i = 0; i < head.size(); ++i)
                 if (head[i].startsWith ("text_")) p.text[head[i].substring (5).getIntValue()] = c[i];
-            for (auto* s : allStates) p.values[s] = at (s).getFloatValue();
+            for (auto& s : release.states)
+            {
+                const int column = head.indexOf (s, false, head.indexOf ("text_100"));   // after the parameter's own "default"
+                p.values[s] = c[column].getFloatValue();
+            }
             params.push_back (p);
         }
-        for (auto& line : juce::StringArray::fromLines (fixture ("released-host.csv").toString()))
+        for (auto& line : juce::StringArray::fromLines (fixture (release.table + "-host.csv").toString()))
         {
             const auto c = csvRow (line);
             if (c[0].startsWith ("latency_")) latency[c[0].substring (8)] = c[1].getIntValue();
@@ -193,11 +211,13 @@ double plainTolerance (double value, const juce::RangedAudioParameter& q)
 void testParameters (const Released& rel)
 {
     std::cout << "  parameters\n";
-    check (rel.params.size() == 563 && rel.auList.size() == 563, "the released table has all 563 parameters");
+    const auto count = juce::String (rel.release.numParams);
+    check ((int) rel.params.size() == rel.release.numParams && (int) rel.auList.size() == rel.release.numParams, "the released table has all " + count + " parameters");
     check (JucePlugin_ManufacturerCode == 0x53744175 && JucePlugin_PluginCode == 0x53746571 && JucePlugin_IsSynth == 0,
            "plug-in identity ('Steq' 'StAu', an effect): hosts find the plug-in of an old session by it");
 
-    StEqProcessor p;
+    const auto pOwner = std::make_unique<StEqProcessor>();
+    auto& p = *pOwner;
     const auto& params = p.getParameters();
     Tally order ("same parameters at the same index"), names ("parameter names"), steps ("number of steps"), defaults ("defaults"),
           text ("text at fixed points of the range"), choices ("choices"), hostIds ("host IDs (VST3 / AU automation)"), labels ("units"), automatable ("automatable");
@@ -238,10 +258,11 @@ void testParameters (const Released& rel)
 void testRanges (const Released& rel)
 {
     std::cout << "  ranges\n";
-    StEqProcessor p;
-    for (auto* v : versions)
+    const auto pOwner = std::make_unique<StEqProcessor>();
+    auto& p = *pOwner;
+    for (auto& v : rel.release.versions)
     {
-        Tally t (juce::String ("plain values across the range as in ") + v);
+        Tally t ("plain values across the range as in " + v);
         for (int percent : { 0, 10, 25, 50, 75, 90, 100 })
         {
             const auto old = plainValues (fixture (juce::String (v) + "-sweep" + juce::String (percent).paddedLeft ('0', 3) + ".vst3.gz"));
@@ -262,19 +283,20 @@ void testStates (const Released& rel)
 {
     std::cout << "  states\n";
     double worstPlain = 0.0;
-    for (auto* v : versions)
-        for (auto* s : allStates)
+    for (auto& v : rel.release.versions)
+        for (auto& s : rel.release.states)
         {
             const auto name = juce::String (v) + " " + s;
             const auto blob = fixture (juce::String (v) + "-" + s + ".vst3.gz");
-            StEqProcessor p;
+            const auto pOwner = std::make_unique<StEqProcessor>();
+            auto& p = *pOwner;
             p.setPlayConfigDetails (2, 2, 48000.0, 512);
             p.prepareToPlay (48000.0, 512);
             load (p, blob);
             expectValues (p, rel, s, name + " loads with the old values");
             st::pumpMessages (0.02);   // stateRestored, the latency change
             // the released versions' convolver came one partition later; the host makes up for what the plug-in reports
-            const int saved = p.getEngine().getPhaseConfig().partition;
+            const int saved = rel.release.laterConvolver ? p.getEngine().getPhaseConfig().partition : 0;
             check (p.getLatencySamples() + saved == rel.latency.at (s), name + " latency " + juce::String (p.getLatencySamples()) + " + " + juce::String (saved)
                                                                             + ", was " + juce::String (rel.latency.at (s)));
 
@@ -299,7 +321,8 @@ void testStates (const Released& rel)
 
             // save -> load -> save
             const auto again = save (p);
-            StEqProcessor q;
+            const auto qOwner = std::make_unique<StEqProcessor>();
+            auto& q = *qOwner;
             load (q, again);
             expectValues (q, rel, s, name + " after another save and load");
             const auto a = plainValues (again), b = plainValues (save (q));
@@ -308,22 +331,24 @@ void testStates (const Released& rel)
         }
     std::cout << "    largest plain difference to the session files " << worstPlain << "\n";
 
-    for (auto* v : versions)
+    for (auto& v : rel.release.versions)
         for (auto* s : { "default", "dense", "mix" })
         {
-            StEqProcessor p;
+            const auto pOwner = std::make_unique<StEqProcessor>();
+            auto& p = *pOwner;
             load (p, fixture (juce::String (v) + "-" + s + ".au.gz"));
             expectValues (p, rel, s, juce::String (v) + " " + s + " (AU) loads with the old values");
         }
 
     // one instance, one session after another: nothing of the previous one stays
     {
-        StEqProcessor p;
+        const auto pOwner = std::make_unique<StEqProcessor>();
+        auto& p = *pOwner;
         p.setPlayConfigDetails (2, 2, 48000.0, 512);
         p.prepareToPlay (48000.0, 512);
         for (auto* s : { "dense", "default", "sweep100", "mix", "dense_audible", "default" })
         {
-            load (p, fixture (juce::String ("0.1.1-") + s + ".vst3.gz"));
+            load (p, fixture (rel.release.versions[rel.release.versions.size() - 1] + "-" + s + ".vst3.gz"));
             st::pumpMessages (0.02);
             expectValues (p, rel, s, juce::String (s) + " loaded over another session");
         }
@@ -334,26 +359,28 @@ void testStates (const Released& rel)
 void testPresets (const Released& rel)
 {
     std::cout << "  presets\n";
-    for (auto* v : versions)
+    for (auto& v : rel.release.versions)
     {
-        StEqProcessor p;
+        const auto pOwner = std::make_unique<StEqProcessor>();
+        auto& p = *pOwner;
         load (p, fixture (juce::String (v) + "-preset_b.vst3.gz"));
         st::pumpMessages (0.02);
-        check (p.presets.getCurrentName() == "Vocal De-Harsh", juce::String (v) + " session keeps its preset name");
+        check (p.presets.getCurrentName() == rel.release.preset, juce::String (v) + " session keeps its preset name");
         const int i = p.presets.getCurrentIndex();
-        check (juce::isPositiveAndBelow (i, (int) p.presets.getPresets().size()) && p.presets.getPresets()[(size_t) i].name == "Vocal De-Harsh",
+        check (juce::isPositiveAndBelow (i, (int) p.presets.getPresets().size()) && p.presets.getPresets()[(size_t) i].name == rel.release.preset,
                juce::String (v) + " session finds its factory preset again");
 
         juce::TemporaryFile temp (".stpreset");
         const auto preset = fixture (juce::String (v) + "-user.stpreset.gz");
         temp.getFile().replaceWithData (preset.getData(), preset.getSize());
-        StEqProcessor q;
+        const auto qOwner = std::make_unique<StEqProcessor>();
+        auto& q = *qOwner;
         load (q, fixture (juce::String (v) + "-dense.vst3.gz"));   // what was there before must not shine through
         const float mode3d = q.param (ids::mode3d).getValue();
         check (q.presets.loadPresetFile (temp.getFile()), juce::String (v) + " user preset loads");
         expectValues (q, rel, "preset_saved", juce::String (v) + " user preset has the old values", { ids::mode3d });
         check (juce::exactlyEqual (q.param (ids::mode3d).getValue(), mode3d), "a preset leaves 3D mode alone");
-        check (q.presets.getCurrentName() == "Vocal De-Harsh", juce::String (v) + " user preset name");
+        check (q.presets.getCurrentName() == rel.release.preset, juce::String (v) + " user preset name");
         st::pumpMessages (0.01);
     }
 }
@@ -382,7 +409,8 @@ void testOddStates (const Released& rel)
     };
     auto expectIntact = [&] (const juce::String& what, const std::function<void (juce::XmlElement&)>& edit)
     {
-        StEqProcessor p;
+        const auto pOwner = std::make_unique<StEqProcessor>();
+        auto& p = *pOwner;
         load (p, edited (edit));
         openEditor (p);
         expectValues (p, rel, "preset_b", what);
@@ -414,7 +442,8 @@ void testOddStates (const Released& rel)
     // a parameter the state doesn't have (as old sessions lack the ones added later) is at its default
     {
         const juce::StringArray missing { ids::outGain, ids::mode3d, ids::band (0, "freq"), ids::band (3, "used"), ids::band (23, "spec_tilt") };
-        StEqProcessor p;
+        const auto pOwner = std::make_unique<StEqProcessor>();
+        auto& p = *pOwner;
         load (p, edited ([&] (juce::XmlElement& x)
         {
             auto* s = x.getChildByName ("STATE");
@@ -427,7 +456,8 @@ void testOddStates (const Released& rel)
 
     // parameters added since the release start at their default with an old session
     {
-        StEqProcessor p;
+        const auto pOwner = std::make_unique<StEqProcessor>();
+        auto& p = *pOwner;
         load (p, source);
         for (int i = (int) rel.params.size(); i < p.getParameters().size(); ++i)
         {
@@ -438,7 +468,8 @@ void testOddStates (const Released& rel)
 
     // garbage changes nothing
     {
-        StEqProcessor p;
+        const auto pOwner = std::make_unique<StEqProcessor>();
+        auto& p = *pOwner;
         load (p, source);
         juce::MemoryBlock half (source.getData(), source.getSize() / 2), zeros (256, true);
         load (p, half);
@@ -489,21 +520,22 @@ std::vector<float> render (StEqProcessor& p, const juce::MemoryBlock& state, con
     released plug-in when its reference was recorded. At 48 kHz it sits next to Nyquist, where st-shell's EqDesign was changed
     on purpose: the released design was up to 21 dB off the analog curve there, the new one is closer, so the two cannot sound
     the same. The other 15 bands that play in that session (every third one is bypassed in it) are held to the released sound. */
-void testSound()
+void testSound (const Released& rel)
 {
     std::cout << "  sound\n";
-    for (auto* s : { "dense_audible", "mix", "preset_b" })
+    for (auto& s : rel.release.sounds)
     {
-        const auto ref = fixture (juce::String ("released-") + s + ".f32.gz");
+        const auto ref = fixture (rel.release.table + "-" + s + ".f32.gz");
         const auto* old = static_cast<const float*> (ref.getData());
-        StEqProcessor p;
-        const juce::StringArray leftOut = juce::String (s) == "dense_audible" ? juce::StringArray { "b11_bypass" } : juce::StringArray();
-        const auto now = render (p, fixture (juce::String ("0.1.1-") + s + ".vst3.gz"), leftOut);
+        const auto pOwner = std::make_unique<StEqProcessor>();
+        auto& p = *pOwner;
+        const juce::StringArray leftOut = s == "dense_audible" ? juce::StringArray { "b11_bypass" } : juce::StringArray();
+        const auto now = render (p, fixture (rel.release.versions[rel.release.versions.size() - 1] + "-" + s + ".vst3.gz"), leftOut);
         check (now.size() * sizeof (float) == ref.getSize(), juce::String (s) + " reference length");
         if (now.size() * sizeof (float) != ref.getSize()) continue;
 
         // the released versions' convolver came one partition later, so the same sound is that much further on in their recording
-        const auto saved = (size_t) p.getEngine().getPhaseConfig().partition, half = now.size() / 2;
+        const auto saved = rel.release.laterConvolver ? (size_t) p.getEngine().getPhaseConfig().partition : 0, half = now.size() / 2;
         double peak = 0.0, diff = 0.0;
         for (size_t c = 0; c < 2; ++c)
             for (size_t i = 0; i + saved < half; ++i)
@@ -572,7 +604,7 @@ struct OldAu
 /** Going back: a session saved by this build opens in the released versions with the same values. Needs dist/. */
 void testOldBinaries (const Released& rel)
 {
-    for (auto* v : versions)
+    for (auto& v : rel.release.versions)
     {
         juce::File au;
         for (auto dir = juce::File (__FILE__).getParentDirectory(); dir != dir.getParentDirectory() && ! au.exists(); dir = dir.getParentDirectory())
@@ -585,7 +617,8 @@ void testOldBinaries (const Released& rel)
         if (old.unit == nullptr) continue;
         for (auto* s : { "dense", "mix", "preset_b", "sweep090", "default" })
         {
-            StEqProcessor p;
+            const auto pOwner = std::make_unique<StEqProcessor>();
+            auto& p = *pOwner;
             load (p, fixture (juce::String ("0.1.1-") + s + ".vst3.gz"));
             {
                 std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());   // adds this build's own UI state
@@ -608,13 +641,18 @@ int runStateCompat (int& numChecks)
 {
     std::cout << std::unitbuf << "State compatibility with released versions\n";   // shown up to the end even if something crashes
     checks = failures = 0;
-    const Released released;
-    testParameters (released);
-    testRanges (released);
-    testStates (released);
-    testPresets (released);
+    const Released released (release01);
+    for (auto* rel : { &release01, &release029 })
+    {
+        std::cout << " " << rel->versions.joinIntoString (", ") << "\n";
+        const Released r (*rel);
+        testParameters (r);
+        testRanges (r);
+        testStates (r);
+        testPresets (r);
+        testSound (r);
+    }
     testOddStates (released);
-    testSound();
    #if JUCE_MAC
     testOldBinaries (released);
    #endif
