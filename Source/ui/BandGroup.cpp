@@ -6,11 +6,12 @@ namespace steq
 juce::Array<int> BandGroup::membersOf (const StEqProcessor& proc, const juce::Array<int>& selection, int band, const juce::String& suffix)
 {
     if (! selection.contains (band)) return { band };
+    static const juce::StringArray wantGain { "gain", "dyn_range", "dyn_bypass", "dyn_sc", "dyn_trig", "spectral", "spec_tilt", "trans", "sus", "sat", "tone_dyn" };
     auto takesPart = [&suffix] (const BandParams& p)
     {
         if (suffix == "q") return st::dsp::eq::hasQ (p.shape);
         if (suffix == "sat_drive") return st::dsp::eq::hasGain (p.shape) && p.tone.saturates();
-        if (suffix == "gain" || suffix == "dyn_range" || suffix == "trans" || suffix == "sus" || suffix == "sat" || suffix == "tone_dyn") return st::dsp::eq::hasGain (p.shape);
+        if (wantGain.contains (suffix)) return st::dsp::eq::hasGain (p.shape);
         return ! (suffix.startsWith ("dyn_") || suffix.startsWith ("spec")) || p.usesDynamics();
     };
     juce::Array<int> all;

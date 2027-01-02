@@ -82,7 +82,8 @@ Plugin-specific notes:
   `EqDisplay::resized` ends the EQ range above the island. Place things from `getContent()`, not from `designWidth` /
   `designHeight`: those are the released window, which sessions without a saved size still open with.
 - Several selected bands: `BandGroup` moves one value of all of them by the same way, each limited on its own; the island's
-  dials (`GroupKnob`), the grips of its scale (`GroupScale`: Q only), the tone's flavour, *Dynamic* and clear, the threshold meter, the range handle, the small box and the wheel use it. Thresholds start from
+  dials (`GroupKnob`), the grips of its scale (`GroupScale`: Q only), the switches of both sections (not the one that plays the
+  trigger), the tone's flavour, the threshold meter, the range handle, the small box and the wheel use it. Thresholds start from
   where an automatic one is. Only the control in use takes the others along, so automation of one band stays there.
 - The display's small box (`readout...` in EqDisplay) keeps its own place: it holds still under the pointer, goes back
   beside its dot otherwise, and stays for a selected band. It is painted over the stored pictures: `repaint()` is enough.

@@ -2302,6 +2302,41 @@ static void testEditing (StEqProcessor& p)
         });
     }
     {
+        // the switches of the dynamics: as the shown band's turns, for all selected bands with a gain; "Clear dynamics" too
+        auto press = [&] (const juce::String& tip)
+        {
+            for (auto* c : e.getBandPanel()->getChildren())
+                if (auto* b = dynamic_cast<juce::Button*> (c); b != nullptr && b->getTooltip().startsWith (tip)) { b->onClick(); return; }
+            for (auto* c : e.getBandPanel()->getChildren())
+                if (auto* t = dynamic_cast<juce::SettableTooltipClient*> (c); t != nullptr && t->getTooltip().startsWith (tip)) { MouseSim { *c, {} }.click ({ 20.0f, 8.0f }); return; }
+            check (false, "there is a control \"" + tip + "\"");
+        };
+        for (auto [tip, suffix] : { std::pair { "Dynamics on", "dyn_bypass" }, { "Spectral dynamics", "spectral" }, { "Spectral tilt", "spec_tilt" }, { "Trigger from", "dyn_sc" }, { "Trigger on", "dyn_trig" }, { "Automatic threshold", "dyn_auto" }, { "Clear dynamics", "dyn_range" } })
+        {
+            reset ({ 0, 1, 2 });
+            const int other = p.addBand (Shape::bell, 9000.0f, 2.0f, 1.0f), cut = p.addBand (Shape::lowCut, 30.0f, 0.0f, 0.7f, 3);
+            p.setBandValue (other, "dyn_range", -5.0f);
+            d.syncFromParameters();
+            d.setSelection ({ 0, 1, 2, cut }, 1);
+            p.setBandValue (0, suffix, juce::String (suffix) == "dyn_range" ? -7.0f : 1.0f);       // (one of them has it already)
+            frames (0.2);
+            st::StateUndoManager::takeValuesOf (&p.undoManager);
+            p.undoManager.clearUndoHistory();
+            std::array<float, kMaxBands> before {};
+            for (int b = 0; b < kMaxBands; ++b) before[(size_t) b] = p.bandParam (b, suffix).getValue();
+            press (tip);
+            auto& shown = p.bandParam (1, suffix);
+            bool all = ! juce::exactlyEqual (shown.getValue(), before[1]), others = true, back = true;
+            for (int b : { 0, 2 }) all = all && juce::exactlyEqual (p.bandParam (b, suffix).getValue(), shown.getValue());
+            for (int b : { other, cut }) others = others && juce::exactlyEqual (p.bandParam (b, suffix).getValue(), before[(size_t) b]);
+            check (all && others, juce::String (tip) + ": all selected bands follow the shown one, and no other");
+            st::StateUndoManager::takeValuesOf (&p.undoManager);
+            p.undoManager.undo();
+            for (int b = 0; b < kMaxBands; ++b) back = back && std::abs (p.bandParam (b, suffix).getValue() - before[(size_t) b]) < 1.0e-5f;
+            check (back && ! p.undoManager.canUndo(), juce::String (tip) + ": one undo step" + (back ? "" : " brings all back"));
+        }
+    }
+    {
         // past the end and back in one drag: everyone has his distance again
         reset ({ 0, 1, 2 });
         auto& meter = e.getBandPanel()->getThresholdMeter();

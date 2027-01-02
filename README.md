@@ -67,7 +67,8 @@ or copy `ST EQ.vst3` to `~/.vst3/`.
   threshold there, too) and quick buttons — shape, bypass, delete, and headphones: click and hold to solo the band, drag
   while listening to move it. A selected band's display stays open until you press elsewhere
 - **Several bands at once**: gain, Q, range, threshold, attack, release and tone of all selected bands move together, whichever
-  way you change them (island, parameter display, range handle, wheel); each keeps its distance to the others
+  way you change them (island, parameter display, range handle, wheel); each keeps its distance to the others. The switches in
+  the dynamics and tone sections act on all of them, too
 - **EQ Sketch**: draw the curve you want; bands appear while you draw
 - **EQ Match**: learn a reference (side chain, or another ST EQ instance) and match your track to it, with detail,
   amount and band count

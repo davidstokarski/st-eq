@@ -360,11 +360,9 @@ namespace
     };
 
     /** "⟷ Band" / "⟷ Free" trigger box. */
-    struct TriggerButton : juce::Component, juce::SettableTooltipClient
+    struct TriggerButton : GroupControl
     {
-        StEqProcessor& proc;
-        const int band;
-        TriggerButton (StEqProcessor& p, int b) : proc (p), band (b)
+        TriggerButton (StEqProcessor& p, int b, const std::function<juce::Array<int>()>& s) : GroupControl (p, b, s, "dyn_trig")
         {
             setTooltip ("Trigger on the band's own range, or on a free range (drag its handles in the display)");
             setMouseCursor (juce::MouseCursor::PointingHandCursor);
@@ -390,8 +388,9 @@ namespace
         void mouseExit (const juce::MouseEvent&) override { repaint(); }
         void mouseDown (const juce::MouseEvent&) override
         {
-            proc.undoManager.beginNewTransaction ("Trigger");
-            proc.setBandValue (band, "dyn_trig", proc.getBand (band).trigger == Trigger::free ? 0.0f : 1.0f);
+            const float free = proc.getBand (band).trigger == Trigger::free ? 0.0f : 1.0f;
+            step ("Trigger");
+            for (int b : targets()) proc.setBandValue (b, suffix, free);
             repaint();
         }
     };
@@ -640,7 +639,7 @@ BandPanel::BandPanel (StEqProcessor& p, int b, int selected, Section open) : pro
 
     threshold = std::make_unique<ThresholdMeter> (proc, band, getSelection);
     autoBox = std::make_unique<AutoBox> (proc, band, getSelection);
-    triggerButton = std::make_unique<TriggerButton> (proc, band);
+    triggerButton = std::make_unique<TriggerButton> (proc, band, getSelection);
     flavour = std::make_unique<FlavourButton> (proc, band, getSelection);
     followButton = std::make_unique<TextToggle> ("Dynamic", "Transient, sustain and saturation follow the band's dynamics: they come in above the threshold, with its attack and release, "
                                                             "also without a range. In a spectral band only the loud frequencies get them", col);
@@ -656,6 +655,11 @@ BandPanel::BandPanel (StEqProcessor& p, int b, int selected, Section open) : pro
     }
 
     auto toggle = [this] (const char* name, const char* id, float value) { proc.undoManager.beginNewTransaction (name); proc.setBandValue (band, id, value); };
+    auto toggleAll = [this] (const char* name, const char* id, bool on)
+    {
+        proc.undoManager.beginNewTransaction (name);
+        for (int b : targets (id)) proc.setBandValue (b, id, on ? 1.0f : 0.0f);
+    };
     powerButton.onClick = [this, toggle] { toggle ("Bypass band", "bypass", proc.getBand (band).bypass ? 0.0f : 1.0f); };
     dynamicsButton.onClick = [this] { setSection (section == Section::dynamics ? Section::none : Section::dynamics); };
     toneButton.onClick = [this] { setSection (section == Section::tone ? Section::none : Section::tone); };
@@ -666,17 +670,12 @@ BandPanel::BandPanel (StEqProcessor& p, int b, int selected, Section open) : pro
     splitButton.onClick = [this] { if (onSplit) onSplit(); };
     closeButton.onClick = [this] { if (onRemove) onRemove(); };
     gainQButton->onClick = [this, toggle] { toggle ("Gain-Q", "gq", proc.getBand (band).gainQ ? 0.0f : 1.0f); };
-    dynBypassButton.onClick = [this, toggle] { toggle ("Dynamics bypass", "dyn_bypass", proc.getBand (band).dynBypass ? 0.0f : 1.0f); };
-    spectralButton.onClick = [this, toggle] { toggle ("Spectral dynamics", "spectral", proc.getBand (band).spectral ? 0.0f : 1.0f); };
-    tiltButton.onClick = [this, toggle] { toggle ("Spectral tilt", "spec_tilt", proc.getBand (band).specTilt ? 0.0f : 1.0f); };
-    sidechainButton.onClick = [this, toggle] { toggle ("Side chain", "dyn_sc", proc.getBand (band).sidechain ? 0.0f : 1.0f); };
-    clearDynButton.onClick = [this] { proc.undoManager.beginNewTransaction ("Clear dynamics"); proc.clearDynamics ({ band }); setSection (Section::none); };
-    followButton->onClick = [this]
-    {
-        const float on = proc.getBand (band).tone.followsDynamics ? 0.0f : 1.0f;
-        proc.undoManager.beginNewTransaction ("Tone follows dynamics");
-        for (int other : targets ("tone_dyn")) proc.setBandValue (other, "tone_dyn", on);
-    };
+    dynBypassButton.onClick = [this, toggleAll] { toggleAll ("Dynamics bypass", "dyn_bypass", ! proc.getBand (band).dynBypass); };
+    spectralButton.onClick = [this, toggleAll] { toggleAll ("Spectral dynamics", "spectral", ! proc.getBand (band).spectral); };
+    tiltButton.onClick = [this, toggleAll] { toggleAll ("Spectral tilt", "spec_tilt", ! proc.getBand (band).specTilt); };
+    sidechainButton.onClick = [this, toggleAll] { toggleAll ("Side chain", "dyn_sc", ! proc.getBand (band).sidechain); };
+    clearDynButton.onClick = [this] { proc.undoManager.beginNewTransaction ("Clear dynamics"); proc.clearDynamics (targets ("dyn_range")); setSection (Section::none); };
+    followButton->onClick = [this, toggleAll] { toggleAll ("Tone follows dynamics", "tone_dyn", ! proc.getBand (band).tone.followsDynamics); };
     clearToneButton.onClick = [this] { proc.undoManager.beginNewTransaction ("Clear tone"); proc.clearTone (targets ("trans")); setSection (Section::none); };
     auditionButton.setOnColour (t.warning);
     auditionButton.onStateChange = [this]
