@@ -2930,6 +2930,23 @@ static void testWindow()
     ed.reset();
     ed.reset (p.createEditor());
     check (ed->getWidth() == 1250 && ed->getHeight() == 750 && std::abs (dynamic_cast<StEqEditor*> (ed.get())->getScale() - 1.25f) < 1.0e-6f, "a session keeps both (" + size (*ed) + ")");
+
+    // a host that doesn't ask how small or large it may be
+    for (auto [width, height] : { std::pair { 1, 1 }, { 320, 200 }, { 700, 1400 }, { 4200, 400 }, { 900, 500 } })
+        for (auto section : { BandPanel::Section::tone, BandPanel::Section::none })
+        {
+            auto& f = *dynamic_cast<StEqEditor*> (ed.get());
+            ed->setSize (width, height);
+            f.openMatch();
+            if (f.getBandPanel() != nullptr) f.getBandPanel()->setSection (section);
+            for (int i = 0; i < 20; ++i) f.getDisplay().advanceFrame (1.0 / 60.0);
+            juce::Image img (juce::Image::ARGB, width, height, true);
+            juce::Graphics g (img);
+            ed->paintEntireComponent (g, true);
+        }
+    ed.reset();
+    ed.reset (p.createEditor());
+    check (ed->getWidth() >= juce::roundToInt ((float) w.minWidth * 1.25f) && ed->getHeight() >= juce::roundToInt ((float) w.minHeight * 1.25f), "after a host's odd size the next window is a usable one (" + size (*ed) + ")");
 }
 
 /** The display keeps pictures of what stands still. Whatever changes, it must look as if everything were drawn anew. */

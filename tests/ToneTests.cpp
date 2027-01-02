@@ -1,5 +1,6 @@
 // The bands' tone (Source/dsp/Tone.*): transient, sustain, saturation, and how they follow a band's dynamics, regular and spectral.
 #include "PluginProcessor.h"
+#include <thread>
 
 using namespace steq;
 
@@ -720,6 +721,49 @@ static void testToneBlocks()
     }
 }
 
+/** The sound runs on a thread of its own, as in a host, while everything about the tone is changed and the latency comes and goes. */
+static void testToneThreads()
+{
+    std::cout << "Tone: changed while it plays\n";
+    Plugin a;
+    for (int b = 0; b < 6; ++b) a.add (Shape::bell, 100.0f * std::pow (2.5f, (float) b));
+    const auto in = music ("mix", 48000.0, 1.0);
+    std::atomic<bool> stop { false }, finite { true };
+    std::atomic<int> blocks { 0 };
+    std::thread sound ([&]
+    {
+        juce::AudioBuffer<float> buf (2, 128);
+        juce::MidiBuffer midi;
+        for (size_t at = 0; ! stop; at = (at + 128) % (in.size() - 128))
+        {
+            for (int c = 0; c < 2; ++c) buf.copyFrom (c, 0, in.data() + at, 128);
+            {
+                const juce::ScopedLock sl (a.p->getCallbackLock());      // (as the wrappers do)
+                if (! a.p->isSuspended()) a.p->processBlock (buf, midi);
+            }
+            for (int c = 0; c < 2; ++c) if (! (buf.getMagnitude (c, 0, 128) < 100.0f)) finite = false;
+            ++blocks;
+            std::this_thread::yield();
+        }
+    });
+    juce::Random rng (9);
+    for (int i = 0; i < 400; ++i)
+    {
+        const int b = rng.nextInt (6);
+        a.band (b, "sat", (float) rng.nextInt (5));
+        a.band (b, "trans", rng.nextFloat() * 200.0f - 100.0f);
+        a.band (b, "tone_dyn", (float) rng.nextInt (2));
+        a.band (b, "spectral", rng.nextInt (8) == 0 ? 1.0f : 0.0f);
+        if (i % 20 == 0) a.mode ((ProcMode) rng.nextInt (3));
+        if (i % 4 == 0) a.p->applyModeChange();
+        (void) a.p->bandMeter (b).amount.load();
+        juce::Thread::sleep (1);
+    }
+    stop = true;
+    sound.join();
+    check (finite && blocks > 50, "finite and bounded all the time (" + juce::String (blocks.load()) + " blocks)");
+}
+
 /** A plug-in in front that went mad for a moment: the tone finds back, as the EQ itself does. */
 static void testToneRecovers()
 {
@@ -912,7 +956,7 @@ int runToneTests (const juce::StringArray& only, int& numChecks)
     const std::pair<const char*, void (*)()> parts[] = {
         { "toneneutral", testNeutral }, { "tonelatency", testToneLatency }, { "toneplacement", testTonePlacement }, { "saturation", testSaturation },
         { "transient", testTransient }, { "tonedynamics", testFollowing }, { "tonespectral", testSpectralTone }, { "tonesolo", testToneSolo },
-        { "toneclicks", testToneClicks }, { "toneblocks", testToneBlocks }, { "tonerecovers", testToneRecovers }, { "tonestress", testToneStress }, { "toneparams", testToneParameters }, { "tonepresets", testTonePresets }, { "tonecpu", testToneCpu }
+        { "toneclicks", testToneClicks }, { "toneblocks", testToneBlocks }, { "tonethreads", testToneThreads }, { "tonerecovers", testToneRecovers }, { "tonestress", testToneStress }, { "toneparams", testToneParameters }, { "tonepresets", testTonePresets }, { "tonecpu", testToneCpu }
     };
     for (auto& [part, run] : parts)
         if (only.isEmpty() || only.contains (part)) run();
