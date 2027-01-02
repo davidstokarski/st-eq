@@ -210,7 +210,7 @@ int EqDisplay::viewButtonAt (juce::Point<float> pt) const
 
 void EqDisplay::curveDepths (std::array<float, kPoints>& out) const
 {
-    for (int i = 0; i < kPoints; ++i)
+    for (int i = 0; i < numPoints; ++i)
     {
         float num = 0.0f, den = 0.0f;
         for (int b = 0; b < kMaxBands; ++b)
@@ -356,7 +356,7 @@ void EqDisplay::paintBox3D (juce::Graphics& g) const
     line (P (maxHz, 0.0f, 0.0f), P (maxHz, 0.0f, 1.0f));
 
     // dB lines on the back wall (ticks on the front post); 0 dB brighter and across the front
-    const float step = range <= 4.5f ? 1.0f : (range <= 9.0f ? 2.0f : (range <= 18.0f ? 3.0f : 6.0f));
+    const float step = range <= 4.5f ? 1.0f : (range <= 9.0f ? 2.0f : (range <= 18.0f ? 3.0f : (range <= 36.0f ? 6.0f : 12.0f)));
     for (float db = -std::floor (range / step + 0.001f) * step; db <= range + 0.01f; db += step)
     {
         const bool zero = std::abs (db) < 0.01f;
@@ -519,13 +519,13 @@ void EqDisplay::paint3D (juce::Graphics& g, bool backdrop)
 
         // a thin curve at the band's depth with a faint curtain down (or up) to its 0 dB line
         juce::Path curve, curtain;
-        for (int i = 0; i < kPoints; i += 2)
+        for (int i = 0; i < numPoints; i += 2)
         {
             const auto pt = P (freqs[(size_t) i], clampDb (c.db[(size_t) i]), w);
             if (i == 0) curve.startNewSubPath (pt); else curve.lineTo (pt);
         }
         curtain = curve;
-        curtain.lineTo (P (freqs[(size_t) kPoints - 2], 0.0f, w));
+        curtain.lineTo (P (freqs[(size_t) numPoints - 2], 0.0f, w));
         curtain.lineTo (P (freqs[0], 0.0f, w));
         curtain.closeSubPath();
         g.setColour (col.withAlpha ((p.isActive() ? 0.03f : 0.015f) + 0.11f * s + 0.05f * h));
@@ -538,7 +538,7 @@ void EqDisplay::paint3D (juce::Graphics& g, bool backdrop)
     std::array<float, kPoints> dep {};
     curveDepths (dep);
     juce::Path total, shadow, curtain;
-    for (int i = 0; i < kPoints; ++i)
+    for (int i = 0; i < numPoints; ++i)
     {
         const auto pt = P (freqs[(size_t) i], clampDb (totals[0][(size_t) i]), dep[(size_t) i]);
         const auto sh = P (freqs[(size_t) i], -range, dep[(size_t) i]);
@@ -546,7 +546,7 @@ void EqDisplay::paint3D (juce::Graphics& g, bool backdrop)
         else        { total.lineTo (pt); shadow.lineTo (sh); }
     }
     curtain = total;
-    for (int i = kPoints - 1; i >= 0; i -= 3)
+    for (int i = numPoints - 1; i >= 0; i -= 3)
         curtain.lineTo (P (freqs[(size_t) i], 0.0f, dep[(size_t) i]));
     curtain.lineTo (P (freqs[0], 0.0f, dep[0]));
     curtain.closeSubPath();
@@ -739,13 +739,13 @@ void EqDisplay::paintTop (juce::Graphics& g)
             // thickness: how much the band does at each frequency (full at 12 dB, or half the scale if larger)
             const float full = juce::jmax (6.0f, juce::jmin (12.0f, range * 0.5f));
             juce::Path strip;
-            for (int i = 0; i < kPoints; i += 2)
+            for (int i = 0; i < numPoints; i += 2)
             {
                 const float a = juce::jlimit (0.0f, 1.0f, std::abs (c.db[(size_t) i]) / full);
                 const float pt = y - (0.5f + 12.0f * a);
                 if (i == 0) strip.startNewSubPath (xs[0], pt); else strip.lineTo (xs[(size_t) i], pt);
             }
-            for (int i = kPoints - 2; i >= 0; i -= 2)
+            for (int i = numPoints - 2; i >= 0; i -= 2)
             {
                 const float a = juce::jlimit (0.0f, 1.0f, std::abs (c.db[(size_t) i]) / full);
                 strip.lineTo (xs[(size_t) i], y + 0.5f + 12.0f * a);
@@ -761,7 +761,7 @@ void EqDisplay::paintTop (juce::Graphics& g)
     std::array<float, kPoints> dep {};
     curveDepths (dep);
     juce::Path path;
-    for (int i = 0; i < kPoints; ++i)
+    for (int i = 0; i < numPoints; ++i)
     {
         const float y = topY (dep[(size_t) i]);
         if (i == 0) path.startNewSubPath (xs[0], y); else path.lineTo (xs[(size_t) i], y);

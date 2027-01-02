@@ -482,11 +482,8 @@ void FooterBar::resized()
     analyzerButton.setBounds (r.removeFromRight (170));
 
     // centre: instances (centred on the bar when there is room)
-    const int w = 200;
-    auto centre = juce::Rectangle<int> (w, r.getHeight()).withCentre ({ getWidth() / 2, r.getCentreY() });
-    if (centre.getX() < r.getX()) centre.setX (r.getX());
-    if (centre.getRight() > r.getRight()) centre.setRight (r.getRight());
-    instancesButton.setBounds (centre);
+    const int w = juce::jmin (200, r.getWidth());
+    instancesButton.setBounds (r.withWidth (w).withX (juce::jlimit (r.getX(), r.getRight() - w, (getWidth() - w) / 2)));
 }
 
 } // namespace steq

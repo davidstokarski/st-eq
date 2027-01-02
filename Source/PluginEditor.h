@@ -10,10 +10,14 @@ public:
     explicit StEqEditor (StEqProcessor&);
     ~StEqEditor() override;
 
+    /** The window of 0.2.10 and earlier, which a session from then still opens with; the island was drawn for it. */
     static constexpr int designWidth = 1040, designHeight = 620;
-    static constexpr int footerHeight = 34, displayHeight = designHeight - footerHeight;
+    /** A new window, and how far it can be dragged: the display gets the room, everything else keeps its size. */
+    static constexpr FreeSize windowSize { 1200, 730, 960, 560, 2400, 1500 };
+    static constexpr int footerHeight = 34;
+    int getDisplayHeight() noexcept { return getContent().getHeight() - footerHeight; }
     /** Island top: its body sits just above the frequency labels. */
-    static constexpr int panelY = displayHeight - 28 - steq::BandPanel::height + steq::BandPanel::marginBottom;
+    int getPanelY() noexcept { return getDisplayHeight() - 28 - steq::BandPanel::height + steq::BandPanel::marginBottom; }
 
     steq::EqDisplay& getDisplay() noexcept { return display; }
     steq::BandPanel* getBandPanel() noexcept { return panel.get(); }
@@ -54,8 +58,19 @@ private:
     st::Animated panelX, panelFade, outgoingFade;
     juce::Image backdropCopy;   // window backdrop at half resolution (the island's frosted glass)
     int panelCount = -1;
+    /** A press anywhere but in the display closes the display's small box. */
+    struct Presses : juce::MouseListener
+    {
+        explicit Presses (steq::EqDisplay& d) : display (d) {}
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (e.eventComponent != &display && ! display.isParentOf (e.eventComponent)) display.closeReadout();
+        }
+        steq::EqDisplay& display;
+    } presses { display };
 
     void layout (juce::Rectangle<int> body) override;
+    void placePopovers();
     void paintBackdropDetail (juce::Graphics&, juce::Rectangle<int>) override;
     void updatePanel();
     void animate (double dt);

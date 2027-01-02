@@ -26,6 +26,9 @@ inline int slopeToOrder (int slopeIndex)
     return orders[juce::jlimit (0, 9, slopeIndex)];
 }
 
+/** The range a band gets when it is made dynamic: a touch, turned down when it gets loud. (The parameter's default is 0: not dynamic.) */
+constexpr float kNewDynamicRangeDb = -1.0f;
+
 /** Slope index of the classic bell (12 dB/oct); steeper bells are flat on top. */
 constexpr int kClassicBellSlope = 1;
 /** True if the shape has a slope to choose (all but the flat tilt). */

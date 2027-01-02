@@ -1,5 +1,5 @@
 #pragma once
-#include "../PluginProcessor.h"
+#include "BandGroup.h"
 
 namespace steq
 {
@@ -30,7 +30,7 @@ struct AnalyzerSettings
 
     Interaction: double-click / drag the curve to create bands, drag dots (Shift fine,
     Cmd = Q, Alt constrains), wheel = Q (cut slopes step), Alt+wheel = dynamic range, Cmd+wheel = gain,
-    Alt-click = bypass, rubber-band and Cmd/Shift-click selection, right-click menus, Delete removes,
+    Alt-click = bypass, Shift-Cmd-click = invert the gain, rubber-band and Cmd/Shift-click selection, right-click menus, Delete removes,
     Cmd-C / Cmd-V copy and paste, double-click a dot to type a frequency (Tab: gain, Q).
 
     3D mode (the instance's mode_3d parameter, on by default): every band also has a depth. Views (buttons top
@@ -63,7 +63,7 @@ public:
     std::function<void (int band, Edit, float pixels)> onBandEdited;
     /** True while bands are being dragged. */
     bool isDraggingBands() const noexcept { return drag == Drag::bands || drag == Drag::solo || drag == Drag::value; }
-    /** Notes: a keyboard along the bottom; frequencies snap to notes (uiState "piano"). */
+    /** Notes: band frequencies snap to them, and the island's scale shows a keyboard (uiState "piano"). */
     void setPiano (bool);
     bool isPiano() const noexcept { return piano; }
 
@@ -87,17 +87,20 @@ public:
     static constexpr float defaultYaw = 0.15f, defaultPitch = 0.40f;
 
     // settings
-    /** EQ scale. Auto (default): fits the bands and the curve with some headroom, between 3 and 30 dB; grows
-        while a node is dragged past the edge and shrinks back once there's room (after the drag). Or fixed. */
+    /** EQ scale. Auto (default): fits the bands and the curve with some headroom, from 6 dB up; grows while a node is dragged
+        past the edge and shrinks back once there's room (after the drag). A fixed one is a floor: it grows as far as a node
+        needs to stay in view, and comes back. */
     void setDisplayRange (int index);              // fixed: 0..3 -> 3 / 6 / 12 / 30 dB
     void setAutoRange();
     bool isAutoRange() const noexcept { return autoRange; }
     /** Current scale (+/- dB at the edge of the EQ area), animated. */
     float getDisplayRangeDb() const noexcept { return displayRange; }
     static const float displayRanges[4];
-    static constexpr float minRange = 3.0f, maxRange = 30.0f;
+    static constexpr float minRange = 6.0f, maxRange = 30.0f;     // auto; further only for the nodes themselves
     /** The scale the auto range aims for with the current bands (before animation). */
     float autoRangeTarget() const;
+    /** The scale the current choice, auto or fixed, should have now: every node and range handle fits in. */
+    float rangeGoal() const;
     /** Advances the range animation (normally every frame; tests call it directly). Returns true if it moved. */
     bool advanceRange (double seconds);
     /** Runs one UI frame (parameters, analyser, animations): the frame clock calls it; tests too. */
@@ -129,9 +132,16 @@ public:
         collisions against; null = none. The vector must outlive the display or be reset to null. */
     void setCollisionReference (const std::vector<float>* levels) { collisionRef = levels; }
     bool isCompact() const noexcept { return compact; }
-    /** Parameter display of `band` (shown while hovering its dot): bounds of "freq", "gain", "q", "shape",
-        "bypass", "solo" or "remove" (tests / tooling). */
+    /** Parameter display of `band`: bounds of "freq", "gain", "q", "range", "threshold", "shape", "bypass", "solo" or "remove"
+        (tests / tooling). */
     juce::Rectangle<float> getReadoutPart (int band, const juce::String& part) const;
+    /** The band whose parameter display is open, -1 = none. That of a selected band stays until a press elsewhere, another dot or
+        Escape; that of a band only pointed at goes a moment after the pointer. */
+    int getReadoutBand() const noexcept { return readoutBand; }
+    /** Closes it (a press somewhere else in the window). */
+    void closeReadout();
+    /** Changes the sign of the gains, as one undo step. */
+    void invertGain (const juce::Array<int>& targets);
     /** Shows the free trigger range bar of `band` at local y (band < 0 hides it). */
     void setTriggerBar (int band, float y);
     /** Frosted glass under the band island: inside `outline` (local coordinates) the display is drawn blurred,
@@ -160,9 +170,8 @@ private:
     AnalyzerSettings analyzer;
     std::unique_ptr<st::FrameClock> clock;
     st::IconButton sketchButton { st::icons::Icon::pencil, "EQ Sketch: draw the curve you want, bands are created to match" };
-    st::IconButton pianoButton { st::icons::Icon::piano, "Notes: shows a keyboard and snaps band frequencies to notes (Shift-drag to bypass)" };
+    st::IconButton pianoButton { st::icons::Icon::piano, "Notes: band frequencies snap to notes (Shift-drag to bypass), and the band's scale shows a keyboard" };
     bool piano = false;
-    void paintPiano (juce::Graphics&);
 
     juce::Rectangle<float> plot, eqArea, meterArea;
     std::unique_ptr<juce::Component> rangeBox;
@@ -173,7 +182,9 @@ private:
     float displayRange = 12.0f, rangeTarget = 12.0f;
     float dragDbAccum = 0.0f, lastDragY = 0.0f;   // band drags accumulate dB step by step (stable while the scale moves)
     juce::Point<float> lastDragPos;               // 3D view: the previous drag point (dB steps on the band's plane)
+    st::PointerTrail trail;                       // the way of the pointer in a drag, its fine part shortened
     void rangeChanged();
+    float nodesNeed() const, curveNeed() const;   // dB from the middle: the nodes with their range handles, the gain shapes' sum
     static constexpr float minHz = 10.0f, maxHz = 30000.0f;
 
     // --- band state cache (read every frame from the parameters) ---------------------------------
@@ -187,7 +198,8 @@ private:
     std::array<int, kMaxBands> specVersion {};
 
     // --- curves ----------------------------------------------------------------------------------
-    static constexpr int kPoints = 360;
+    static constexpr int kFewPoints = 360, kPoints = 840;
+    int numPoints = kFewPoints;      // one every 2.8 px: steep slopes stay smooth in a large window
     std::array<float, kPoints> freqs {}, xs {};
     struct Curve
     {
@@ -228,22 +240,40 @@ private:
 
     enum class Drag { none, bands, dynRange, rubber, sketch, pendingCurve, pendingGrab, triggerLo, triggerHi, value, solo, depth, orbit };
 
-    // --- parameter display (next to the hovered dot): live values you can drag / wheel / double-click, and quick
-    //     buttons (shape, bypass, solo: click and hold, drag to move the band while listening, delete) ---------
-    enum class Part { none, freq, gain, q, shape, bypass, solo, remove };
+    // --- parameter display (next to a dot): live values you can drag / wheel / double-click, and quick buttons (shape,
+    //     bypass, solo: click and hold, drag to move the band while listening, delete). It follows its dot, but stands still
+    //     while the pointer is in it or on the way there ------------------------------------------------------------------
+    enum class Part { none, freq, gain, q, range, threshold, shape, bypass, solo, remove };
+    static constexpr int kMaxValues = 5;
     struct Readout
     {
         juce::Rectangle<float> box, buttons;
-        std::array<juce::Rectangle<float>, 4> values {};   // freq, gain, q, range
-        std::array<Part, 4> parts { Part::none, Part::none, Part::none, Part::none };
+        std::array<juce::Rectangle<float>, kMaxValues> values {};
+        std::array<Part, kMaxValues> parts {};
         juce::Rectangle<float> shape, bypass, solo, remove;
         int lines = 0;
     };
     Readout readoutLayout (int band) const;
+    juce::Point<float> readoutPlace (int band, juce::Point<float> size) const;   // beside the dot, clear of the edges and the island
     Part partAt (juce::Point<float>) const;
-    int readoutBand = -1;
+    static bool isValue (Part p) noexcept { return p >= Part::freq && p <= Part::threshold; }
+    static const char* suffixOf (Part) noexcept;
+    int readoutBand = -1, readoutLast = -1;        // open, and the one still fading out
+    juce::Point<float> readoutAt, readoutSoloAt;   // its top left corner, now and when a solo drag began
+    bool readoutHeld = false, readoutNear = false; // the pointer is in it or on the way; ... or on its dot or range handle
+    bool readoutDynamic = false;                   // has the lines of a dynamic band (they stay while it is held)
+    double readoutLeaving = 0.0;                   // seconds left once nothing keeps it
+    st::Animated readoutAlpha;
+    void openReadout (int band);
+    bool advanceReadout (double dt);
     Part hoverPart = Part::none, valuePart = Part::none;
     float valueStart = 0.0f, valueStart2 = 0.0f;
+    st::ValueDrag valueDrag;
+    BandGroup group { proc }, turnA { proc }, turnB { proc }, turnQ { proc };   // what a drag / the wheel moves
+    st::WheelTurn wheel;
+    void newStep (const juce::String& name);
+    void resetValue (Part);
+    juce::Array<int> groupFor (int band, const juce::String& suffix) const { return BandGroup::membersOf (proc, selection, band, suffix); }
     int lastSoloBand = -1;
     Drag drag = Drag::none;
     juce::Point<float> dragStart;
@@ -253,7 +283,7 @@ private:
     juce::Array<int> rubberBase;
     bool axisLocked = false, lockHorizontal = true;
     int pendingAltClick = -1;          // band to bypass if an Alt-click ends without a drag
-    bool pendingDynamic = false, pendingSpectral = false;
+    juce::ModifierKeys pendingMods;
     float pendingGrabHz = 0.0f;
     std::vector<juce::Point<float>> sketchPoints;
     // progressive sketch: bands are fitted while drawing, on top of the curve as it was when the stroke began
@@ -376,7 +406,8 @@ private:
     void showAnalyzerRange();
 
     // actions
-    int createBandAt (juce::Point<float>, bool fromCurveDrag, bool dynamic, bool spectral = false);
+    int createBandAt (juce::Point<float>, bool fromCurveDrag, juce::ModifierKeys);   // Alt: dynamic, with Shift: spectral
+    float snapToNote (float hz) const noexcept;
     Shape shapeForPosition (juce::Point<float>, bool fromCurveDrag) const;
     void beginBandDrag (const juce::MouseEvent&);
     void applyBandDrag (const juce::MouseEvent&);

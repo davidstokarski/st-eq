@@ -3,7 +3,7 @@
 using namespace steq;
 
 StEqEditor::StEqEditor (StEqProcessor& p)
-    : EditorBase (p, designWidth, designHeight), proc (p), display (p), footer (p), hub (p)
+    : EditorBase (p, designWidth, designHeight, windowSize), proc (p), display (p), footer (p), hub (p)
 {
     header.setProductName ("EQ");
     header.setLogoColour (juce::Colours::white);
@@ -61,6 +61,7 @@ StEqEditor::StEqEditor (StEqProcessor& p)
     footer.setBufferedToImage (true);
     header.setBufferedToImage (true);
     header.toFront (false);
+    content.addMouseListener (&presses, true);
 
     footer.onAnalyzerChanged = [this] (const AnalyzerSettings& a) { display.setAnalyzer (a); hub.setAnalyzer (a); };
     footer.onMatchRequested = [this] { toggleMatch(); };
@@ -81,7 +82,7 @@ StEqEditor::StEqEditor (StEqProcessor& p)
                          : what == EqDisplay::Edit::gain ? st::FrequencyScale::Edit::gain : st::FrequencyScale::Edit::dynamics);
     };
     // the band island's frosted backdrop includes the window backdrop behind the display: a half-resolution copy,
-    // made once (painting the backdrop at another scale would make the shell rebuild its cached one every frame)
+    // made once per size (painting the backdrop at another scale would make the shell rebuild its cached one every frame)
     display.paintBackdrop = [this] (juce::Graphics& g)
     {
         const auto bounds = getContent().getLocalBounds();
@@ -111,6 +112,7 @@ StEqEditor::StEqEditor (StEqProcessor& p)
 StEqEditor::~StEqEditor()
 {
     st::userSettings::removeListener (this);
+    getContent().removeMouseListener (&presses);
     multiView.reset();
     outputPanel.reset();
     display.setCollisionReference (nullptr);
@@ -183,6 +185,7 @@ void StEqEditor::updatePanel()
     }
 
     panel = std::make_unique<BandPanel> (proc, b, n, wasExpanded);
+    panel->getSelection = [this] { return display.getSelection(); };
     panel->onRemove = [this] { juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<StEqEditor> (this)] { if (safe != nullptr) safe->display.removeSelected(); }); };
     panel->onPrevious = [this] { stepBand (-1); };
     panel->onNext = [this] { stepBand (1); };
@@ -240,7 +243,7 @@ void StEqEditor::toggleMatch()
     matchPopover = std::make_unique<MatchPopover> (proc, display, hub);
     matchPopover->onClose = [this] { juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<StEqEditor> (this)] { if (safe != nullptr) safe->matchPopover.reset(); }); };
     getContent().addAndMakeVisible (*matchPopover);
-    matchPopover->setBounds ((designWidth - MatchPopover::width) / 2 - 20, 110 - MatchPopover::margin, MatchPopover::width, MatchPopover::height);
+    placePopovers();
     matchPopover->toFront (true);
 }
 
@@ -269,9 +272,20 @@ void StEqEditor::toggleOutput()
     outputPanel = std::make_unique<OutputPanel> (proc);
     outputPanel->onClose = [this] { juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<StEqEditor> (this)] { if (safe != nullptr) safe->outputPanel.reset(); }); };
     getContent().addAndMakeVisible (*outputPanel);
-    const int x = juce::jmin (designWidth - OutputPanel::panelWidth - 8, footer.getOutputButtonBounds().getRight() - OutputPanel::panelWidth);
-    outputPanel->setBounds (x - OutputPanel::margin, displayHeight - 6 - OutputPanel::panelHeight - OutputPanel::margin, OutputPanel::width, OutputPanel::height);
+    placePopovers();
     outputPanel->toFront (true);
+}
+
+void StEqEditor::placePopovers()
+{
+    const int w = getContent().getWidth();
+    if (matchPopover != nullptr)
+        matchPopover->setBounds ((w - MatchPopover::width) / 2 - 20, 110 - MatchPopover::margin, MatchPopover::width, MatchPopover::height);
+    if (outputPanel != nullptr)
+    {
+        const int x = juce::jmin (w - OutputPanel::panelWidth - 8, footer.getOutputButtonBounds().getRight() - OutputPanel::panelWidth);
+        outputPanel->setBounds (x - OutputPanel::margin, getDisplayHeight() - 6 - OutputPanel::panelHeight - OutputPanel::margin, OutputPanel::width, OutputPanel::height);
+    }
 }
 
 float StEqEditor::minPanelX() const
@@ -308,7 +322,7 @@ void StEqEditor::animate (double dt)
         panelX.tick (dt, 7.0f);
         panelFade.setTarget (1.0f);
         panelFade.tick (dt, 14.0f);
-        panel->setBounds (juce::roundToInt (panelX.current - (float) panel->getPreferredWidth() * 0.5f), panelY + juce::roundToInt ((1.0f - panelFade.current) * 8.0f),
+        panel->setBounds (juce::roundToInt (panelX.current - (float) panel->getPreferredWidth() * 0.5f), getPanelY() + juce::roundToInt ((1.0f - panelFade.current) * 8.0f),
                           panel->getPreferredWidth(), BandPanel::height);
         panel->setAlpha (panelFade.current);
         auto frost = panel->getOutline();
@@ -316,7 +330,7 @@ void StEqEditor::animate (double dt)
         display.setFrost (frost, panelFade.current);
 
         // free trigger range bar just above the island while the dynamics section is open
-        if (panel->isExpanded()) display.setTriggerBar (panel->getBand(), (float) (panelY + BandPanel::marginTop) - 12.0f);
+        if (panel->isExpanded()) display.setTriggerBar (panel->getBand(), (float) (getPanelY() + BandPanel::marginTop) - 12.0f);
         else display.setTriggerBar (-1, -1.0f);
     }
     else
@@ -344,9 +358,11 @@ void StEqEditor::paintBackdropDetail (juce::Graphics& g, juce::Rectangle<int> ar
 void StEqEditor::layout (juce::Rectangle<int>)
 {
     auto all = getContent().getLocalBounds();
-    display.setBounds (all.withHeight (displayHeight));
+    backdropCopy = {};
+    display.setBounds (all.withHeight (getDisplayHeight()));
     if (multiView != nullptr) multiView->setBounds (all);
     footer.setBounds (all.removeFromBottom (footerHeight));
+    placePopovers();
     panelX.snap (targetPanelX());
     animate (0.0);
 }
