@@ -871,7 +871,10 @@ static void testToneStress()
             a.mode ((ProcMode) (round % 3));
             for (int b = 0; b < kMaxBands; ++b)
             {
-                a.add ((Shape) rng.nextInt (10), 20.0f * std::pow (1000.0f, rng.nextFloat()), rng.nextFloat() * 12.0f - 6.0f, 0.1f * std::pow (100.0f, rng.nextFloat()), (Placement) rng.nextInt (5));
+                // (one after the other: compilers draw the arguments of a call in an order of their own, which would be other settings)
+                const auto shape = (Shape) rng.nextInt (10);
+                const float hz = 20.0f * std::pow (1000.0f, rng.nextFloat()), gain = rng.nextFloat() * 12.0f - 6.0f, q = 0.1f * std::pow (100.0f, rng.nextFloat());
+                a.add (shape, hz, gain, q, (Placement) rng.nextInt (5));
                 a.band (b, "trans", rng.nextFloat() * 200.0f - 100.0f);
                 a.band (b, "sus", rng.nextFloat() * 200.0f - 100.0f);
                 a.band (b, "sat", (float) rng.nextInt (5));
@@ -886,7 +889,13 @@ static void testToneStress()
             double top = 0.0;
             for (int block : { 1, 7, 333, 2048 })
             {
-                const auto y = a.play (in, block, [&] (int pos) { if (block > 7 && pos % 3 == 0) a.band (rng.nextInt (kMaxBands), rng.nextBool() ? "freq" : "sat_drive", 20.0f + 80.0f * rng.nextFloat()); });
+                const auto y = a.play (in, block, [&] (int pos)
+                {
+                    if (block <= 7 || pos % 3 != 0) return;
+                    const int b = rng.nextInt (kMaxBands);
+                    const auto* what = rng.nextBool() ? "freq" : "sat_drive";
+                    a.band (b, what, 20.0f + 80.0f * rng.nextFloat());
+                });
                 for (auto& ch : y) for (float v : ch) { finite &= std::isfinite (v); top = std::max (top, (double) std::abs (v)); }
             }
             check (finite && top < 300.0, num (fs, 0) + " Hz, round " + juce::String (round) + ": finite and bounded (" + num (top) + ")");

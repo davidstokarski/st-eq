@@ -3138,7 +3138,8 @@ static void testWheel (StEqProcessor& p)
     // the strip in the multiview
     reset();
     {
-        EqDisplay strip (p, true);
+        const auto owner = std::make_unique<EqDisplay> (p, true);
+        auto& strip = *owner;
         strip.setBounds (0, 0, 680, 148);
         st::testing::Window small (680, 148);
         small.addAndMakeVisible (strip);
