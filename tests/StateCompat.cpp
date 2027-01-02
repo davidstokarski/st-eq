@@ -432,7 +432,7 @@ void testOddStates (const Released& rel)
     });
     // every UI property a released version can have saved, with normal, extreme and nonsense values
     const juce::StringArray uiKeys { "scale", "selection", "primary", "dynExpanded", "range", "autoRange", "piano", "view3d", "camYaw", "camPitch",
-                                     "anPre", "anPost", "anSc", "anRange", "anSpeed", "anTilt", "anFreeze", "anGrab", "anCollide", "anRes" };
+                                     "anPre", "anPost", "anSc", "anRange", "anSpeed", "anTilt", "anFreeze", "anGrab", "anCollide", "anRes", "winW", "winH" };
     for (auto* value : { "0", "1", "-1", "2", "99", "-99", "0.5", "", "text", "0,1,2", "nan" })
         expectIntact (juce::String ("UI properties all \"") + value + "\"", [&] (juce::XmlElement& x)
         {

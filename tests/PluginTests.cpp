@@ -885,11 +885,11 @@ struct MouseSim
             c.mouseDrag (ev (from + (to - from) * ((float) i / (float) steps), m, 1, true));
         c.mouseUp (ev (to, mods, 1, true));
     }
-    void wheel (juce::Point<float> p, float dy, juce::ModifierKeys mods = {})
+    void wheel (juce::Point<float> p, float dy, juce::ModifierKeys mods = {}, int notches = 1)
     {
         juce::MouseWheelDetails w { 0.0f, dy, false, false, false };
         c.mouseMove (ev (p, mods));
-        c.mouseWheelMove (ev (p, mods), w);
+        for (int i = 0; i < notches; ++i) c.mouseWheelMove (ev (p, mods), w);
     }
 };
 
@@ -953,10 +953,10 @@ static void testInteraction (StEqProcessor& p)
     // wheel = Q, alt + wheel = dynamic range
     d.syncFromParameters();
     const float q0 = p.getBand (0).q;
-    m.wheel (d.dotPosition (0), 0.5f);
-    check (p.getBand (0).q > q0 * 1.3f, "wheel raises Q");
-    m.wheel (d.dotPosition (0), -0.5f, MK (MK::altModifier));
-    check (p.getBand (0).dynRange < -1.0f, "alt + wheel makes the band dynamic");
+    m.wheel (d.dotPosition (0), 0.5f, {}, 10);
+    check (p.getBand (0).q > q0 * 1.3f && p.getBand (0).q < q0 * 1.6f, "wheel raises Q (ten notches: " + juce::String (p.getBand (0).q / q0, 2) + "x)");
+    m.wheel (d.dotPosition (0), -0.5f, MK (MK::altModifier), 10);
+    check (std::abs (p.getBand (0).dynRange + 2.0f) < 0.02f, "alt + wheel makes the band dynamic, 0.2 dB a notch (" + juce::String (p.getBand (0).dynRange, 2) + " dB)");
 
     // dynamic range handle drag
     d.syncFromParameters();
@@ -1087,22 +1087,22 @@ static void testInteraction (StEqProcessor& p)
         check (! d.isSketchMode() && std::abs (at1k - 6.0f) < 1.5f, "sketch: drawn bump becomes the curve (" + juce::String (at1k, 2) + " dB at 1 kHz)");
     }
 
-    // automatic EQ scale: fits the bands (3..30 dB), grows while dragging past the edge, shrinks after
+    // automatic EQ scale: fits the bands (6..30 dB), grows while dragging past the edge, shrinks after
     clearBands (p);
     d.setAutoRange();
     {
         auto settle = [&] { d.syncFromParameters(); for (int i = 0; i < 90; ++i) d.advanceRange (1.0 / 30.0); return d.getDisplayRangeDb(); };
         const int rb = p.addBand (Shape::bell, 1000.0f, 2.0f, 1.0f);
-        check (std::abs (settle() - 3.0f) < 0.05f, "auto range: small gains -> 3 dB (" + juce::String (d.getDisplayRangeDb(), 2) + ")");
+        check (std::abs (settle() - 6.0f) < 0.05f, "auto range: small gains -> 6 dB (" + juce::String (d.getDisplayRangeDb(), 2) + ")");
         p.setBandValue (rb, "gain", 10.0f);
         const float r10 = settle();
         check (r10 > 10.5f && r10 < 13.0f, "auto range: +10 dB node fits with headroom (" + juce::String (r10, 2) + ")");
         p.setBandValue (rb, "gain", 29.0f);
         check (std::abs (settle() - 30.0f) < 0.05f, "auto range caps at 30 dB");
         p.setBandValue (rb, "gain", 2.0f);
-        check (std::abs (settle() - 3.0f) < 0.05f, "auto range shrinks back to 3 dB");
+        check (std::abs (settle() - 6.0f) < 0.05f, "auto range shrinks back to 6 dB");
         const int cut = p.addBand (Shape::lowCut, 80.0f, 0.0f, 0.71f, 6);
-        check (std::abs (settle() - 3.0f) < 0.05f, "auto range ignores a cut filter's slope");
+        check (std::abs (settle() - 6.0f) < 0.05f, "auto range ignores a cut filter's slope");
         {
             // a low cut passes the top: no phantom high cut at Nyquist (curve flat up to the display's end)
             float worstTop = 0.0f;
@@ -1142,10 +1142,10 @@ static void testInteraction (StEqProcessor& p)
         }
         d.mouseUp (m.ev (pos, {}, 1, true));
         const float dragged = p.getBand (rb).gain;
-        check (maxRange > 3.5f && dragged > 3.0f, "dragging past the edge grows the scale (" + juce::String (maxRange, 2) + " dB, node at " + juce::String (dragged, 2) + " dB)");
+        check (maxRange > 7.0f && dragged > 5.5f, "dragging past the edge grows the scale (" + juce::String (maxRange, 2) + " dB, node at " + juce::String (dragged, 2) + " dB)");
         check (! shrankMidDrag, "the scale doesn't shrink during a drag");
         p.setBandValue (rb, "gain", 1.0f);
-        check (std::abs (settle() - 3.0f) < 0.05f, "after the drag the scale shrinks to fit again");
+        check (std::abs (settle() - 6.0f) < 0.05f, "after the drag the scale shrinks to fit again");
     }
     d.setDisplayRange (2);
 
@@ -1155,7 +1155,7 @@ static void testInteraction (StEqProcessor& p)
     m.doubleClick ({ hzToX (d, 1000.0f), d.yForDb (4.0f) });
     d.syncFromParameters();
     {
-        auto hover = [&] { d.mouseMove (m.ev (d.dotPosition (0), {})); };
+        auto hover = [&] { d.mouseMove (m.ev (d.dotPosition (0), {})); for (int i = 0; i < 60; ++i) d.advanceFrame (1.0 / 60.0); };
         hover();
         const auto gainBox = d.getReadoutPart (0, "gain");
         check (! gainBox.isEmpty(), "parameter display has a gain value");
@@ -2134,6 +2134,441 @@ static void testUiMonkey (StEqProcessor& p)
     clearBands (p);
 }
 
+/** What the island's dials, the threshold, the small box and the wheel do to one band and to several: how fast, and that the box
+    stays where the pointer needs it. */
+static void testEditing (StEqProcessor& p)
+{
+    std::cout << "Editing bands: speed, the small box, several at once\n";
+    using MK = juce::ModifierKeys;
+    const MK shift (MK::shiftModifier), command (MK::commandModifier), alt (MK::altModifier), invert (MK::shiftModifier | MK::commandModifier);
+    clearBands (p);
+    p.presets.loadPreset (0);
+    for (auto* key : { "selection", "primary", "winW", "winH", "scale", "range", "autoRange", "view3d" }) p.uiState.removeProperty (key, nullptr);
+    setParam (p, ids::mode3d, 0.0f);
+    std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+    auto& e = *dynamic_cast<StEqEditor*> (ed.get());
+    auto& d = e.getDisplay();
+    MouseSim m { d, {} };
+    auto frames = [&] (double seconds) { for (int i = 0; i < juce::roundToInt (seconds * 60.0); ++i) d.advanceFrame (1.0 / 60.0); };
+    auto near = [] (float a, float b, float by = 0.05f) { return std::abs (a - b) < by; };
+    auto band = [&p] (int b) { return p.getBand (b); };
+    auto point = [&] (juce::Point<float> at) { d.mouseMove (m.ev (at, {})); };
+
+    // three bells with a range and a threshold each
+    auto reset = [&] (const juce::Array<int>& selected)
+    {
+        d.closeReadout();
+        clearBands (p);
+        for (int b = 0; b < 3; ++b)
+        {
+            p.addBand (Shape::bell, 200.0f * std::pow (5.0f, (float) b), 4.0f - 3.0f * (float) b, 1.0f);
+            p.setBandValue (b, "dyn_range", -2.0f - (float) b);
+            p.setBandValue (b, "dyn_auto", 0.0f);
+            p.setBandValue (b, "dyn_thresh", -20.0f - 10.0f * (float) b);
+        }
+        p.uiState.setProperty ("dynExpanded", true, nullptr);
+        d.syncFromParameters();
+        d.setSelection ({}, -1);
+        d.setSelection (selected, selected.isEmpty() ? -1 : 1);
+        frames (1.0);
+    };
+    auto knob = [&] (const juce::String& suffix)
+    {
+        st::Knob* found = nullptr;
+        for (auto* c : e.getBandPanel()->getChildren())
+            if (auto* k = dynamic_cast<st::Knob*> (c); k != nullptr && k->getParameter().paramID == ids::band (1, suffix)) found = k;
+        return found;
+    };
+
+    // ---- a new dynamic band starts small, and its range can be taken at any scale
+    reset ({});
+    clearBands (p);
+    d.syncFromParameters();
+    m.doubleClick ({ hzToX (d, 1000.0f), d.yForDb (3.0f) }, alt);
+    check (near (band (0).dynRange, -1.0f, 0.001f) && ! band (0).spectral, "a new dynamic band has a range of -1 dB");
+    m.doubleClick ({ hzToX (d, 6000.0f), d.yForDb (3.0f) }, MK (MK::altModifier | MK::shiftModifier));
+    check (near (band (1).dynRange, -1.0f, 0.001f) && band (1).spectral, "a new spectral band, too");
+    check (near (p.param (ids::band (0, "dyn_range")).getDefaultValue(), 0.5f, 1.0e-6f), "the parameter's default is still 0 dB");
+    for (int range : { 0, 3 })
+    {
+        p.setBandValue (0, "dyn_range", -1.0f);
+        d.setDisplayRange (range);
+        d.setSelection ({ 0 }, 0);
+        frames (1.0);
+        const auto handle = d.dotPosition (0).translated (0.0f, juce::jmax (18.0f, d.yForDb (2.0f) - d.yForDb (3.0f)));
+        m.drag (handle, handle.translated (0.0f, d.yForDb (0.0f) - d.yForDb (2.0f)));
+        check (near (band (0).dynRange, -3.0f, 0.1f) && near (band (0).gain, 3.0f, 0.3f), "a range of 1 dB can be dragged at " + juce::String ((int) EqDisplay::displayRanges[range]) + " dB (" + juce::String (band (0).dynRange, 2) + ")");
+    }
+    d.setAutoRange();
+
+    // ---- threshold: relative, slow, from where it is
+    reset ({ 1 });
+    {
+        auto& meter = e.getBandPanel()->getThresholdMeter();
+        MouseSim t { meter, {} };
+        const auto at = meter.getLocalBounds().toFloat().getCentre();
+        for (auto press : { at, at.withY (2.0f) }) t.click (press);
+        check (near (band (1).dynThresh, -30.0f, 0.001f), "a press on the threshold changes nothing");
+        t.drag (at, at.translated (0.0f, -40.0f));
+        check (near (band (1).dynThresh, -25.0f), "40 px are 5 dB (" + juce::String (band (1).dynThresh, 2) + ")");
+        t.drag (at, at.translated (0.0f, 40.0f), shift);
+        check (near (band (1).dynThresh, -26.0f), "with Shift 1 dB (" + juce::String (band (1).dynThresh, 2) + ")");
+        t.wheel (at, 0.3f, {}, 5);
+        check (near (band (1).dynThresh, -25.0f), "a notch of the wheel is 0.2 dB (" + juce::String (band (1).dynThresh, 2) + ")");
+        t.click (at, command);
+        check (band (1).dynAuto, "Cmd-click: automatic");
+        const_cast<BandMeter&> (p.bandMeter (1)).thresholdDb = -42.0f;
+        t.click (at);
+        check (band (1).dynAuto, "a press alone leaves it automatic");
+        t.drag (at, at.translated (0.0f, -40.0f));
+        check (! band (1).dynAuto && near (band (1).dynThresh, -37.0f), "a drag goes on from the automatic threshold (" + juce::String (band (1).dynThresh, 2) + ")");
+        t.doubleClick (at);
+        auto* field = st::testing::openField (*e.getBandPanel());
+        check (field != nullptr, "double-click types it");
+        if (field != nullptr) { field->setText ("-12,5", false); field->onReturnKey(); }
+        check (near (band (1).dynThresh, -12.5f, 0.01f), "typed threshold (" + juce::String (band (1).dynThresh, 2) + ")");
+    }
+
+    // ---- several bands: everything takes them along
+    auto moved = [&] (const juce::String& what, const juce::String& suffix, float by, const std::function<void()>& act)
+    {
+        reset ({ 0, 1, 2 });
+        p.addBand (Shape::bell, 9000.0f, 2.0f, 1.0f);          // not selected
+        p.setBandValue (3, "dyn_range", -5.0f);
+        d.syncFromParameters();
+        std::array<float, 4> before {};
+        auto value = [&] (int b) { auto& q = p.bandParam (b, suffix); return q.convertFrom0to1 (q.getValue()); };
+        for (int b = 0; b < 4; ++b) before[(size_t) b] = value (b);
+        st::pumpMessages (0.15);
+        p.undoManager.clearUndoHistory();
+        act();
+        juce::String got;
+        bool right = juce::exactlyEqual (value (3), before[3]);
+        for (int b = 0; b < 3; ++b) { right = right && near (value (b) - before[(size_t) b], by, 0.06f); got << juce::String (value (b) - before[(size_t) b], 2) << " "; }
+        check (right, what + " moves all selected bands by " + juce::String (by, 1) + " dB and no other (" + got.trim() + ")");
+        st::pumpMessages (0.15);
+        p.undoManager.undo();
+        bool back = true;
+        for (int b = 0; b < 3; ++b) back = back && near (value (b), before[(size_t) b], 0.02f);
+        check (back && ! p.undoManager.canUndo(), what + ": one undo step");
+    };
+    auto dragKnob = [&] (bool ring, float px)
+    {
+        auto* k = knob ("gain");
+        if (k == nullptr) return;
+        const auto r = k->getDialBounds();
+        MouseSim s { *k, {} };
+        const auto at = ring ? r.getCentre().translated (0.0f, -r.getHeight() * 0.5f + 5.0f) : r.getCentre();
+        s.drag (at, at.translated (0.0f, -px));
+    };
+    moved ("the Gain dial", "gain", 5.0f, [&] { dragKnob (false, 50.0f); });
+    moved ("the Range ring", "dyn_range", 5.0f, [&] { dragKnob (true, 50.0f); });
+    moved ("the wheel on the Range ring", "dyn_range", 1.0f, [&]
+    {
+        auto* k = knob ("gain");
+        const auto r = k->getDialBounds();
+        MouseSim { *k, {} }.wheel (r.getCentre().translated (0.0f, -r.getHeight() * 0.5f + 5.0f), 0.3f, {}, 5);
+    });
+    moved ("the threshold's slider", "dyn_thresh", 5.0f, [&]
+    {
+        auto& meter = e.getBandPanel()->getThresholdMeter();
+        const auto at = meter.getLocalBounds().toFloat().getCentre();
+        MouseSim { meter, {} }.drag (at, at.translated (0.0f, -40.0f));
+    });
+    moved ("the wheel on the threshold", "dyn_thresh", -1.0f, [&]
+    {
+        auto& meter = e.getBandPanel()->getThresholdMeter();
+        MouseSim { meter, {} }.wheel (meter.getLocalBounds().toFloat().getCentre(), -0.3f, {}, 5);
+    });
+    moved ("a range handle", "dyn_range", -3.0f, [&]
+    {
+        const auto handle = d.dotPosition (2).withY (d.yForDb (band (2).gain + band (2).dynRange));
+        m.drag (handle, handle.translated (0.0f, d.yForDb (0.0f) - d.yForDb (3.0f)));
+    });
+    moved ("Alt + wheel in the display", "dyn_range", -1.0f, [&] { m.wheel (d.dotPosition (0), -0.3f, alt, 5); });
+    moved ("Cmd + wheel in the display", "gain", 1.0f, [&] { m.wheel (d.dotPosition (0), 0.3f, command, 5); });
+    for (auto [part, suffix, px, by] : { std::tuple { "gain", "gain", 30.0f, 3.0f }, { "range", "dyn_range", 30.0f, 3.0f }, { "threshold", "dyn_thresh", 40.0f, 5.0f } })
+    {
+        moved (juce::String ("the small box's ") + part, suffix, by, [&]
+        {
+            point (d.dotPosition (1));
+            const auto at = d.getReadoutPart (1, part).getCentre();
+            m.drag (at, at.translated (0.0f, -px));
+        });
+        moved (juce::String ("the wheel on the small box's ") + part, suffix, 1.0f, [&]
+        {
+            point (d.dotPosition (1));
+            m.wheel (d.getReadoutPart (1, part).getCentre(), 0.3f, {}, 5);
+        });
+    }
+    {
+        // past the end and back in one drag: everyone has his distance again
+        reset ({ 0, 1, 2 });
+        auto& meter = e.getBandPanel()->getThresholdMeter();
+        MouseSim t { meter, {} };
+        const auto at = meter.getLocalBounds().toFloat().getCentre();
+        t.down = at;
+        const MK lb (MK::leftButtonModifier);
+        meter.mouseDown (t.ev (at, lb));
+        meter.mouseDrag (t.ev (at.translated (0.0f, -280.0f), lb, 1, true));
+        check (near (band (0).dynThresh, 0.0f) && near (band (1).dynThresh, 0.0f) && near (band (2).dynThresh, -5.0f), "a threshold that is at its end waits for the others");
+        meter.mouseDrag (t.ev (at, lb, 1, true));
+        meter.mouseUp (t.ev (at, {}, 1, true));
+        check (near (band (0).dynThresh, -20.0f) && near (band (1).dynThresh, -30.0f) && near (band (2).dynThresh, -40.0f), "... and goes back with them");
+
+        t.click (at, command);
+        check (band (0).dynAuto && band (1).dynAuto && band (2).dynAuto, "Cmd-click: all are automatic");
+
+        // typed and reset: all the same. Automation and undo: each its own
+        auto* gain = knob ("gain");
+        if (gain != nullptr)
+        {
+            gain->showTextEntry();
+            if (auto* field = st::testing::openField (*gain)) { field->setText ("2.5", false); field->onReturnKey(); }
+            check (near (band (0).gain, 2.5f) && near (band (1).gain, 2.5f) && near (band (2).gain, 2.5f), "a typed gain goes to all");
+            st::pumpMessages (0.1);
+            setParam (p, ids::band (1, "gain"), -6.0f);
+            p.setBandValue (1, "dyn_range", -9.0f);
+            check (near (band (0).gain, 2.5f) && near (band (0).dynRange, -2.0f), "what the host or the display does to one band stays there");
+            MouseSim { *gain, {} }.click (gain->getDialBounds().getCentre(), command);
+            check (near (band (0).gain, 0.0f) && near (band (1).gain, 0.0f) && near (band (2).gain, 0.0f), "Cmd-click on the dial resets all");
+        }
+    }
+
+    // ---- Shift-Cmd-click inverts the gain
+    reset ({ 1 });
+    {
+        const int cut = p.addBand (Shape::lowCut, 40.0f, 0.0f, 1.0f, 3);
+        d.syncFromParameters();
+        auto click = [&] (int b) { d.syncFromParameters(); m.click (d.dotPosition (b), invert); };
+        click (0);
+        check (near (band (0).gain, -4.0f) && near (band (1).gain, 1.0f) && d.getSelection() == juce::Array<int> { 0 } && near (band (0).dynRange, -2.0f), "Shift-Cmd-click inverts the gain and selects the band");
+        click (0);
+        check (near (band (0).gain, 4.0f), "again: as it was");
+        d.setSelection ({ 0, 1, 2 }, 1);
+        click (2);
+        check (near (band (0).gain, -4.0f) && near (band (1).gain, -1.0f) && near (band (2).gain, 2.0f) && d.getSelection().size() == 3, "on a selected band: the whole selection");
+        const float q = band (cut).q;
+        click (cut);
+        check (near (band (cut).gain, 0.0f, 0.001f) && near (band (cut).q, q, 0.001f) && near (band (2).gain, 2.0f), "nothing to invert on a cut");
+        const int used = p.getNumUsedBands();
+        d.syncFromParameters();
+        m.doubleClick (d.dotPosition (0), invert);
+        check (st::testing::openField (d) == nullptr && p.getNumUsedBands() == used, "two quick ones open no text field and add no band");
+        d.setSelection ({ 0, 1 }, 1);
+        d.syncFromParameters();
+        m.click (d.dotPosition (0), command);
+        check (d.getSelection() == juce::Array<int> { 1 }, "Cmd-click still takes a band out of the selection");
+    }
+
+    // ---- the small box stays
+    reset ({ 1 });
+    {
+        const MK lb (MK::leftButtonModifier);
+        const juce::Point<float> away (hzToX (d, 30.0f), d.yForDb (-4.0f));
+        point (d.dotPosition (1));
+        const auto solo = d.getReadoutPart (1, "solo").getCentre();
+        point (solo);
+        setParam (p, ids::band (1, "gain"), -9.0f);      // the dot runs away, and the scale grows
+        frames (1.0);
+        check (d.getReadoutPart (1, "solo").getCentre().getDistanceFrom (solo) < 0.01f, "the box holds still under the pointer while its band moves");
+        m.down = solo;
+        d.mouseDown (m.ev (solo, lb));
+        check (p.soloBand.load() == 1, "... and its headphones work");
+        d.mouseDrag (m.ev (solo.translated (60.0f, 20.0f), lb, 1, true));
+        frames (0.2);
+        check (d.getReadoutPart (1, "solo").getCentre().getDistanceFrom (solo.translated (60.0f, 20.0f)) < 0.01f, "while listening the box goes along with the pointer");
+        d.mouseUp (m.ev (solo.translated (60.0f, 20.0f), {}, 1, true));
+        point (away);
+        frames (3.0);
+        check (d.getReadoutBand() == 1, "a selected band's box stays when the pointer goes");
+        check (d.getReadoutPart (1, "freq").getY() > d.yForDb (0.0f), "... and is back beside its dot");
+        d.mouseExit (m.ev (away, {}));
+        frames (3.0);
+        check (d.getReadoutBand() == 1, "... and when it leaves the display");
+        m.click (away);
+        check (d.getReadoutBand() == -1, "a press elsewhere closes it");
+
+        d.setSelection ({ 1 }, 1);
+        point (d.dotPosition (1));
+        point (away);
+        d.keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
+        check (d.getReadoutBand() == -1, "Escape closes it");
+
+        d.setSelection ({ 1 }, 1);
+        frames (0.2);
+        point (d.dotPosition (1));
+        point (d.dotPosition (0));
+        check (d.getReadoutBand() == 0, "another dot takes over at once");
+        point (away);
+        frames (0.3);
+        check (d.getReadoutBand() == 0, "the box of a band only pointed at waits a moment");
+        frames (0.7);
+        check (d.getReadoutBand() == -1, "... and goes");
+
+        // from the range handle into the box
+        const auto handle = d.dotPosition (2).withY (d.yForDb (band (2).gain + band (2).dynRange));
+        point (handle);
+        check (d.getReadoutBand() == 2, "the range handle opens the box, too");
+        const auto bypass = d.getReadoutPart (2, "bypass").getCentre();
+        point (bypass);
+        m.click (bypass);
+        check (band (2).bypass, "... and its buttons can be reached from there");
+
+        // the wheel turns what it began with
+        d.setSelection ({ 1 }, 1);
+        point (d.dotPosition (1));
+        const auto gain = d.getReadoutPart (1, "gain").getCentre();
+        const float q = band (1).q, g = band (1).gain;
+        point (gain);
+        for (int i = 0; i < 20; ++i) { m.wheel (gain, 0.3f); frames (0.1); }
+        check (near (band (1).gain, g + 4.0f) && juce::exactlyEqual (band (1).q, q), "twenty notches on the box's gain change the gain only (" + juce::String (band (1).gain - g, 2) + " dB)");
+        const auto zero = d.getReadoutPart (1, "range").getCentre();
+        m.drag (zero, zero.translated (0.0f, -60.0f));
+        check (near (band (1).dynRange, 3.0f, 0.1f) && ! d.getReadoutPart (1, "range").isEmpty(), "the range can be dragged through zero (" + juce::String (band (1).dynRange, 2) + " dB)");
+    }
+
+    // ---- a fixed display range is a floor: no node gets lost
+    for (int range = 0; range < 4; ++range)
+    {
+        reset ({});
+        clearBands (p);
+        p.addBand (Shape::bell, 1000.0f, 1.0f, 1.0f);
+        d.syncFromParameters();
+        d.setDisplayRange (range);
+        frames (0.5);
+        const float chosen = EqDisplay::displayRanges[range];
+        check (near (d.getDisplayRangeDb(), chosen, 0.01f), "a fixed range of " + juce::String ((int) chosen) + " dB is that");
+        d.select (0);
+        const MK lb (MK::leftButtonModifier);
+        auto at = d.dotPosition (0);
+        m.down = at;
+        d.mouseDown (m.ev (at, lb));
+        bool inside = true;
+        for (int i = 0; i < 200 && band (0).gain < 29.0f; ++i)
+        {
+            at.y -= 6.0f;
+            d.mouseDrag (m.ev (at, lb, 1, true));
+            d.advanceFrame (1.0 / 60.0);
+            inside = inside && d.dotPosition (0).y > d.getPlotArea().getY() + 8.0f;
+        }
+        d.mouseUp (m.ev (at, {}, 1, true));
+        frames (1.0);
+        inside = inside && d.dotPosition (0).y > d.getPlotArea().getY() + 8.0f;
+        check (inside && band (0).gain > 28.0f, "... and grows with a node dragged past it (" + juce::String (band (0).gain, 1) + " dB in a range of " + juce::String (d.getDisplayRangeDb(), 1) + ")");
+        m.drag (d.dotPosition (0), d.dotPosition (0).translated (0.0f, d.yForDb (0.0f) - d.yForDb (band (0).gain - 1.0f)));
+        check (near (band (0).gain, 1.0f, 0.5f), "... which can still be taken");
+        frames (1.5);
+        check (near (d.getDisplayRangeDb(), chosen, 0.01f) && (int) p.uiState["range"] == range, "... and comes back to the choice");
+    }
+    {
+        // the same for what else moves a node
+        reset ({});
+        clearBands (p);
+        d.setAutoRange();
+        auto fits = [&] (const juce::String& what)
+        {
+            d.syncFromParameters();
+            frames (2.0);
+            const auto dot = d.dotPosition (0);
+            const auto plot = d.getPlotArea();
+            check (dot.y > plot.getY() + 4.0f && dot.y < (float) e.getPanelY(), what + " stays in view (range " + juce::String (d.getDisplayRangeDb(), 1) + " dB)");
+        };
+        p.addBand (Shape::lowCut, 100.0f, 0.0f, 30.0f, 3);                                       fits ("a resonant cut");
+        clearBands (p);
+        p.addBand (Shape::bell, 1000.0f, 30.0f, 1.0f);
+        setParam (p, ids::gainScale, 200.0f);                                                     fits ("30 dB at a gain scale of 200 %");
+        setParam (p, ids::gainScale, 100.0f);
+        p.setBandValue (0, "dyn_range", 30.0f);
+        d.syncFromParameters();
+        frames (2.0);
+        check (d.yForDb (60.0f) > d.getPlotArea().getY(), "the end of a 30 dB range on 30 dB of gain stays in view");
+        p.setBandValue (0, "gain", 5.2f);
+        p.setBandValue (0, "dyn_range", 0.0f);
+        d.syncFromParameters();
+        frames (2.0);
+        p.setBandValue (0, "gain", 1.0f);
+        d.syncFromParameters();
+        frames (2.0);
+        check (near (d.getDisplayRangeDb(), 6.0f, 0.01f), "the automatic range always comes back to 6 dB (" + juce::String (d.getDisplayRangeDb(), 2) + ")");
+    }
+
+    // ---- notes: a new band lands on one
+    clearBands (p);
+    d.syncFromParameters();
+    d.setPiano (true);
+    m.doubleClick ({ hzToX (d, 1020.0f), d.yForDb (3.0f) });
+    const float note = 69.0f + 12.0f * std::log2 (band (0).freq / 440.0f);
+    check (std::abs (note - std::round (note)) < 0.01f, "with notes on, a new band is on a note (" + juce::String (band (0).freq, 2) + " Hz)");
+    d.setPiano (false);
+
+    ed.reset();
+    clearBands (p);
+    p.presets.loadPreset (0);
+    for (auto* key : { "selection", "primary", "dynExpanded", "range", "autoRange", "piano", "winW", "winH", "scale" }) p.uiState.removeProperty (key, nullptr);
+}
+
+/** The window: the display gets what a drag adds, the island keeps its size; "Interface size" scales it all. */
+static void testWindow()
+{
+    std::cout << "Window size\n";
+    const auto pOwner = std::make_unique<StEqProcessor>();
+    auto& p = *pOwner;
+    p.setPlayConfigDetails (2, 2, 48000.0, 512);
+    p.prepareToPlay (48000.0, 512);
+    const int b = p.addBand (Shape::bell, 1000.0f, 3.0f, 1.0f);
+    p.setBandValue (b, "dyn_range", -3.0f);
+    const auto state = p.uiState.createCopy();
+    auto open = [&] (std::function<void (juce::ValueTree&)> set = {})
+    {
+        p.uiState.copyPropertiesFrom (state, nullptr);
+        if (set) set (p.uiState);
+        p.uiState.setProperty ("selection", juce::String (b), nullptr);
+        p.uiState.setProperty ("primary", b, nullptr);
+        return std::unique_ptr<juce::AudioProcessorEditor> (p.createEditor());
+    };
+    auto size = [] (juce::Component& c) { return juce::String (c.getWidth()) + " x " + juce::String (c.getHeight()); };
+    constexpr auto w = StEqEditor::windowSize;
+    {
+        auto ed = open();
+        check (ed->getWidth() == w.width && ed->getHeight() == w.height, "a new window is " + size (*ed));
+    }
+    for (float s : { 1.0f, 0.75f, 1.3f })
+    {
+        auto ed = open ([s] (juce::ValueTree& ui) { ui.setProperty ("scale", s, nullptr); });
+        check (std::abs (ed->getWidth() - juce::roundToInt (1040.0f * s)) <= 1 && std::abs (ed->getHeight() - juce::roundToInt (620.0f * s)) <= 1,
+               "a session of an earlier version at " + juce::String (juce::roundToInt (s * 100.0f)) + " % opens as before (" + size (*ed) + ")");
+    }
+
+    auto ed = open();
+    auto& e = *dynamic_cast<StEqEditor*> (ed.get());
+    auto& d = e.getDisplay();
+    juce::Point<int> island;
+    for (bool dynamics : { false, true })
+        for (auto [width, height] : { std::pair { w.minWidth, w.minHeight }, { 1040, 620 }, { w.width, w.height }, { 1800, 1100 }, { w.maxWidth, w.maxHeight } })
+        {
+            ed->setSize (width, height);
+            e.getBandPanel()->setExpanded (dynamics);
+            for (int i = 0; i < 90; ++i) d.advanceFrame (1.0 / 60.0);
+            const auto box = e.getBandPanel()->getBounds();
+            if (width == w.minWidth) island = { box.getWidth(), box.getHeight() };
+            const juce::String at = " at " + size (*ed) + (dynamics ? " with the dynamics open" : "");
+            check (box.getWidth() == island.x && box.getHeight() == island.y, "the island keeps its size" + at);
+            check (d.getWidth() == width && box.getX() >= -BandPanel::marginX && box.getRight() <= width && box.getBottom() - BandPanel::marginBottom <= d.getBottom(), "... is inside the window" + at);
+            check (d.yForDb (-d.getDisplayRangeDb()) < (float) (box.getY() + BandPanel::marginTop) - 12.0f, "... and below the EQ range" + at);
+        }
+
+    ed->setSize (1500, 900);
+    const auto before = d.getBounds();
+    e.setScale (1.25f);
+    check (ed->getWidth() == 1875 && ed->getHeight() == 1125 && d.getBounds() == before, "another interface size scales the window and keeps what is in it (" + size (*ed) + ")");
+    ed->setSize (1250, 750);
+    check (d.getWidth() == 1000 && std::abs (e.getScale() - 1.25f) < 1.0e-6f, "... and dragging it then still adds room, not size");
+    ed.reset();
+    ed.reset (p.createEditor());
+    check (ed->getWidth() == 1250 && ed->getHeight() == 750 && std::abs (dynamic_cast<StEqEditor*> (ed.get())->getScale() - 1.25f) < 1.0e-6f, "a session keeps both (" + size (*ed) + ")");
+}
+
 /** The display keeps pictures of what stands still. Whatever changes, it must look as if everything were drawn anew. */
 static void testStoredPictures (StEqProcessor& p)
 {
@@ -2543,9 +2978,9 @@ static void testBellSlopes()
             const auto at = slope->getLocalBounds().toFloat().getCentre();
             juce::StringArray seen;
             for (int i = 0; i < 6; ++i) { m.wheel (at, -0.5f); seen.add (juce::String (p.getBand (b).slope)); }
-            check (seen.joinIntoString (" ") == "3 5 6 7 8 1", "the wheel steps through a bell's slopes (" + seen.joinIntoString (" ") + ")");
+            check (seen.joinIntoString (" ") == "3 5 6 7 8 8", "the wheel steps through a bell's slopes, to the last (" + seen.joinIntoString (" ") + ")");
             m.wheel (at, 0.5f);
-            check (p.getBand (b).slope == 8, "... and back");
+            check (p.getBand (b).slope == 7, "... and back");
         }
     }
 }
@@ -2724,6 +3159,8 @@ static int runTests (const juce::StringArray& only)
     if (part ("state"))        testState (p);
     if (part ("cpu"))          testCpu (p);
     if (part ("interaction"))  testInteraction (p);
+    if (part ("editing"))      testEditing (p);
+    if (part ("window"))       testWindow();
     if (part ("island"))       testIsland (p);
     if (part ("display3d"))    testDisplay3D (p);
     if (part ("mode3d"))       testMode3dDefaults();
@@ -2820,10 +3257,11 @@ void fillSignal (juce::AudioBuffer<float>& buf, int64_t& pos, juce::Random& rng,
 /** Renders the editor after letting its timers run for a while (needs a running message loop). */
 struct Snapshotter : juce::Timer
 {
-    struct Job { std::function<void()> setup; juce::String name; float scale = 1.0f; std::function<void (StEqEditor&)> afterOpen; std::function<void (StEqEditor&, int tick)> during; };
+    struct Job { std::function<void()> setup; juce::String name; float scale = 1.0f; std::function<void (StEqEditor&)> afterOpen; std::function<void (StEqEditor&, int tick)> during; juce::Point<int> size {}; };
     StEqProcessor& p;
     juce::File dir;
     std::vector<Job> jobs;
+    juce::String only;          // the names that hold this
     size_t index = 0;
     int ticks = 0;
     bool opened = false;
@@ -2839,12 +3277,14 @@ struct Snapshotter : juce::Timer
     {
         if (ed == nullptr)
         {
+            while (index < jobs.size() && ! jobs[index].name.contains (only)) ++index;
             if (index >= jobs.size()) { stopTimer(); juce::JUCEApplicationBase::quit(); return; }
             if (jobs[index].setup) jobs[index].setup();
             p.applyModeChange();
+            for (auto* key : { "scale", "winW", "winH" }) p.uiState.removeProperty (key, nullptr);      // a new window
             ed.reset (p.createEditor());
-            ed->setSize (juce::roundToInt ((float) StEqEditor::designWidth * jobs[index].scale),
-                         juce::roundToInt ((float) StEqEditor::designHeight * jobs[index].scale));
+            if (const auto s = jobs[index].size; ! s.isOrigin()) ed->setSize (s.x, s.y);
+            dynamic_cast<StEqEditor*> (ed.get())->setScale (jobs[index].scale);
             ticks = 0;
             opened = false;
         }
@@ -2885,6 +3325,7 @@ struct Snapshotter : juce::Timer
 };
 
 juce::File snapshotDir;
+juce::String snapshotsOnly;
 
 struct SnapshotApp : juce::JUCEApplicationBase
 {
@@ -2937,6 +3378,7 @@ struct SnapshotApp : juce::JUCEApplicationBase
         };
 
         snap = std::make_unique<Snapshotter> (p, snapshotDir);
+        snap->only = snapshotsOnly;
         snap->jobs.push_back ({ [&p, selectBands] { p.presets.loadPreset (0); selectBands ("", -1); }, "01_init" });
         snap->jobs.push_back ({ [load, selectBands] { load ("Vocal Presence"); selectBands ("2", 2); }, "02_vocal_presence" });
         snap->jobs.push_back ({ [load, selectBands] { load ("Vocal De-Harsh"); selectBands ("1", 1); }, "03_dynamic_band" });
@@ -3116,7 +3558,59 @@ struct SnapshotApp : juce::JUCEApplicationBase
         snap->jobs.push_back ({ scaleJob (true), "22_scale_notes_sweep", 1.0f, {}, dragScale (5.0f) });
         snap->jobs.push_back ({ scaleJob (false), "23_scale_listen", 1.0f, {}, [] (StEqEditor& e, int tick) { if (tick == 10 && e.getBandPanel() != nullptr) e.getBandPanel()->setListening (true); } });
         snap->jobs.push_back ({ scaleJob (false), "24_scale_dynamics", 1.0f, {}, [] (StEqEditor& e, int) { if (e.getBandPanel() != nullptr) e.getBandPanel()->getScale().edited (st::FrequencyScale::Edit::dynamics); } });
-        snap->jobs.push_back ({ [&p] { p.uiState.setProperty ("piano", false, nullptr); }, "25_end" });
+        // the small box: of a dynamic band, held while the pointer is in it, and with the island close below
+        auto dynamicBands = [&p, selectBands] (float gain, juce::String selected)
+        {
+            return [&p, selectBands, gain, selected]
+            {
+                p.uiState.setProperty ("piano", false, nullptr);
+                p.uiState.setProperty ("dynExpanded", true, nullptr);
+                p.presets.loadPreset (0);
+                clearBands (p);
+                for (int b = 0; b < 3; ++b) p.addBand (Shape::bell, 200.0f * std::pow (5.0f, (float) b), gain - 2.0f * (float) b, 1.0f);
+                for (int b = 0; b < 3; ++b) p.setBandValue (b, "dyn_range", -1.0f - 2.0f * (float) b);
+                p.setBandValue (1, "dyn_auto", 0.0f);
+                selectBands (selected, 1);
+            };
+        };
+        auto pointAt = [] (const char* part)
+        {
+            return [part] (StEqEditor& e, int tick)
+            {
+                auto& d = e.getDisplay();
+                MouseSim m { d, {} };
+                if (tick == 12) d.mouseMove (m.ev (d.dotPosition (1), {}));
+                if (tick == 30) d.mouseMove (m.ev (d.getReadoutPart (1, part).getCentre(), {}));
+            };
+        };
+        snap->jobs.push_back ({ dynamicBands (3.0f, "1"), "25_box_dynamic", 1.0f, {}, pointAt ("threshold") });
+        snap->jobs.push_back ({ dynamicBands (-3.0f, "0,1,2"), "26_box_group_low", 1.0f, {}, pointAt ("range") });
+        snap->jobs.push_back ({ dynamicBands (3.0f, "1"), "27_threshold_value", 1.0f, {}, [] (StEqEditor& e, int tick)
+        {
+            if (tick != 30 || e.getBandPanel() == nullptr) return;
+            auto& meter = e.getBandPanel()->getThresholdMeter();
+            MouseSim { meter, {} }.c.mouseDown (MouseSim { meter, {} }.ev (meter.getLocalBounds().getCentre().toFloat(), juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier)));
+        } });
+
+        // window sizes: the one of before, the smallest and a large one, with what opens over the display; and the interface sizes
+        const juce::Point<int> before (StEqEditor::designWidth, StEqEditor::designHeight), least (StEqEditor::windowSize.minWidth, StEqEditor::windowSize.minHeight), large (1900, 1150);
+        for (auto [name, size] : { std::pair { "before", before }, std::pair { "smallest", least }, std::pair { "large", large } })
+        {
+            snap->jobs.push_back ({ dynamicBands (3.0f, "1"), juce::String ("30_") + name, 1.0f, {}, pointAt ("gain"), size });
+            snap->jobs.push_back ({ dynamicBands (3.0f, ""), juce::String ("31_") + name + "_match", 1.0f, [] (StEqEditor& e) { e.openMatch(); e.openOutput(); }, {}, size });
+        }
+        snap->jobs.push_back ({ [&p, selectBands]
+        {
+            p.presets.loadPreset (0);
+            p.addBand (Shape::bell, 400.0f, 9.0f, 1.0f, 8);
+            p.addBand (Shape::notch, 2000.0f, 0.0f, 20.0f);
+            p.addBand (Shape::highCut, 9000.0f, 0.0f, 4.0f, 8);
+            p.setBandSlope (0, 8);
+            selectBands ("", -1);
+        }, "32_largest_steep", 1.0f, {}, {}, { StEqEditor::windowSize.maxWidth, StEqEditor::windowSize.maxHeight } });
+        for (float scale : { 0.75f, 1.5f })
+            snap->jobs.push_back ({ dynamicBands (3.0f, "0,1,2"), "33_interface_" + juce::String (juce::roundToInt (scale * 100.0f)), scale, {}, pointAt ("gain") });
+        snap->jobs.push_back ({ [&p] { p.uiState.setProperty ("piano", false, nullptr); }, "99_end" });
         snap->startTimerHz (60);
     }
 };
@@ -3136,6 +3630,12 @@ static int runLoad (const juce::StringArray& args)
     p.prepareToPlay (48000.0, 512);
     st::LoadTest load (p);
     if (args.contains ("--seconds")) load.measureSeconds = args[args.indexOf ("--seconds") + 1].getDoubleValue();
+    if (args.contains ("--size"))      // --size 1200x730: the content at 100 %
+    {
+        const auto size = args[args.indexOf ("--size") + 1];
+        p.uiState.setProperty ("winW", size.upToFirstOccurrenceOf ("x", false, false).getIntValue(), nullptr);
+        p.uiState.setProperty ("winH", size.fromFirstOccurrenceOf ("x", false, false).getIntValue(), nullptr);
+    }
     if (args.contains ("--scale")) load.windowScale = args[args.indexOf ("--scale") + 1].getFloatValue();
 
     auto view = [&p] (EqDisplay::View v)
@@ -3210,6 +3710,7 @@ int main (int argc, char** argv)
     if (args.contains ("--snapshot"))
     {
         snapshotDir = juce::File (args[args.indexOf ("--snapshot") + 1]);
+        if (args.contains ("--only")) snapshotsOnly = args[args.indexOf ("--only") + 1];
         juce::JUCEApplicationBase::createInstance = &createSnapshotApp;
         return st::runTestApp (argc, argv);
     }
