@@ -679,6 +679,69 @@ static void testToneClicks()
         }
 }
 
+/** Hosts cut their blocks as they like, down to single samples: settings that move are as smooth then, and a render is what was
+    heard. */
+static void testToneBlocks()
+{
+    std::cout << "Tone: block sizes\n";
+    const double fs = 48000.0;
+    const auto low = sine (200.0, 0.4, fs, 2.0);
+    for (auto mode : { ProcMode::zeroLatency, ProcMode::naturalPhase })
+    {
+        auto jumps = [&] (int block)
+        {
+            Plugin a;
+            a.mode (mode);
+            a.add (Shape::bell, 200.0f, 0.0f, 0.5f);
+            a.band (0, "sat", 1.0f);
+            auto y = a.play (low, block, [&] (int pos) { if (pos > 0 && pos % 4800 < block) a.band (0, "freq", (pos / 4800) % 2 ? 2000.0f : 100.0f); })[0];
+            st::dsp::EqCascade high;
+            st::dsp::EqBandSpec above;
+            above.shape = Shape::lowCut; above.freq = 12000.0; above.order = 12;
+            high.setDesign (st::dsp::eq::designDigital (above, fs), false);
+            high.process (0, y.data(), (int) y.size());
+            return toDb (peak (std::vector<float> (y.begin() + 9600, y.end())));
+        };
+        for (int block : { 1, 5 }) { const double level = jumps (block); check (level < jumps (512) + 3.0, name (mode) + ", blocks of " + juce::String (block) + ": a frequency that jumps is as quiet above 12 kHz (" + num (level) + " dB)"); }
+    }
+    const auto mix = stereo (music ("mix", fs, 2.0));
+    for (auto mode : kModes)
+    {
+        auto run = [&] (int block)
+        {
+            Plugin a;
+            a.mode (mode);
+            a.add (Shape::bell, 300.0f, 2.0f, 0.5f);
+            for (auto [suffix, value] : { std::pair { "sat", 3.0f }, { "sat_drive", 60.0f }, { "trans", 60.0f }, { "sus", -40.0f } }) a.band (0, suffix, value);
+            return a.play (mix, block);
+        };
+        const auto usual = run (512);
+        for (int block : { 1, 7, 1000 }) { const double d = toDb (apart (run (block), usual, 48000)); check (d < -65.0, name (mode) + ", blocks of " + juce::String (block) + ": the same sound (" + num (d) + " dB)"); }
+    }
+}
+
+/** A plug-in in front that went mad for a moment: the tone finds back, as the EQ itself does. */
+static void testToneRecovers()
+{
+    std::cout << "Tone: absurd input\n";
+    const double fs = 48000.0;
+    for (auto mode : kModes)
+        for (float bad : { 1.0e4f, 1.0e12f, 1.0e20f, 3.0e30f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN() })
+        {
+            Plugin a;
+            a.mode (mode);
+            for (int b = 0; b < 4; ++b) { a.add (Shape::bell, 100.0f * std::pow (4.0f, (float) b)); a.band (b, "sat", (float) (b + 1)); }
+            auto in = sine (400.0, 0.2, fs, 10.0);
+            const auto clean = a.play (in);
+            for (auto& ch : in) std::fill (ch.begin() + 1000, ch.begin() + 1100, bad);
+            const auto y = a.play (in);
+            bool finite = true;
+            for (size_t i = y[0].size() - 24000; i < y[0].size(); ++i) finite &= std::isfinite (y[0][i]) && std::isfinite (y[1][i]);
+            const double d = toDb (apart (y, clean, y[0].size() - 24000));
+            check (finite && d < -40.0, name (mode) + ": " + juce::String (bad) + " is forgotten (" + (finite ? num (d) + " dB apart" : juce::String ("not finite")) + ")");
+        }
+}
+
 /** Anything set to anything: finite, bounded, the same in any block size when nothing moves. */
 static void testToneStress()
 {
@@ -849,7 +912,7 @@ int runToneTests (const juce::StringArray& only, int& numChecks)
     const std::pair<const char*, void (*)()> parts[] = {
         { "toneneutral", testNeutral }, { "tonelatency", testToneLatency }, { "toneplacement", testTonePlacement }, { "saturation", testSaturation },
         { "transient", testTransient }, { "tonedynamics", testFollowing }, { "tonespectral", testSpectralTone }, { "tonesolo", testToneSolo },
-        { "toneclicks", testToneClicks }, { "tonestress", testToneStress }, { "toneparams", testToneParameters }, { "tonepresets", testTonePresets }, { "tonecpu", testToneCpu }
+        { "toneclicks", testToneClicks }, { "toneblocks", testToneBlocks }, { "tonerecovers", testToneRecovers }, { "tonestress", testToneStress }, { "toneparams", testToneParameters }, { "tonepresets", testTonePresets }, { "tonecpu", testToneCpu }
     };
     for (auto& [part, run] : parts)
         if (only.isEmpty() || only.contains (part)) run();

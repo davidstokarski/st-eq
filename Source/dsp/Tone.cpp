@@ -87,10 +87,10 @@ void ToneStage::prepare (double sampleRate, int maxBlock, int channels, int inde
     sumLow.setSize (2, maxBlock);
     sumHigh.setSize (2, maxBlock << factorIndex);
 
+    restLength = 0;
     gateStep = (float) (1.0 / (0.01 * fs));
-    glide = (float) (1.0 - std::exp (-kSubBlock / (0.01 * fs)));
     slowPole = (float) (1.0 / (0.4 * fs));
-    makeupGlide = (float) (1.0 - std::exp (-kSubBlock / (0.003 * fs)));
+    whole = glidesFor (kSubBlock);
     for (auto& v : voices)
     {
         v.shaper.prepare (fs);
@@ -105,6 +105,11 @@ void ToneStage::prepare (double sampleRate, int maxBlock, int channels, int inde
         }
     }
     reset();
+}
+
+ToneStage::Glides ToneStage::glidesFor (int n) const noexcept
+{
+    return { (float) (1.0 - std::exp (-n / (0.01 * fs))), (float) (1.0 - std::exp (-n / (0.003 * fs))) };
 }
 
 void ToneStage::reset() noexcept
@@ -272,7 +277,7 @@ void ToneStage::runColour (Voice& v, const float* const* in, const float* open, 
     for (int i = 0; i < m; ++i) gain[i] = g0 + gs * (float) (i + 1);
     const auto kind = kindOf (now.saturation);
     const float a = juce::jmin (1.0f, slowPole * (float) n), share = 1.0f / (float) m;
-    float sumIn = 0.0f, out = 0.0f;
+    float sumIn = 0.0f, out = 0.0f, sumOut[2] {}, meanOut[2] {};
     for (int c = 0; c < nc; ++c)
     {
         juce::FloatVectorOperations::multiply (hot[c], still[c], gain, m);
@@ -294,19 +299,24 @@ void ToneStage::runColour (Voice& v, const float* const* in, const float* open, 
             const float q = still[c][i], h = hot[c][i] /= gain[i];
             i2 += q * q; o2 += h * h; o1 += h;
         }
+        sumIn += i2 * share;
+        sumOut[c] = o2 * share;
+        meanOut[c] = o1 * share;
+    }
+    const bool sane = sumIn < 1.0e4f && sumOut[0] + sumOut[1] < 1.0e4f;     // what is louder than +40 dBFS (or endless) is no sound to go by
+    for (int c = 0; c < nc; ++c)
+    {
         auto& e = v.energyOut[(size_t) c];
         auto& mean = v.mean[(size_t) c];
-        sumIn += i2 * share;
-        e += a * (o2 * share - e);
-        mean += a * (o1 * share - mean);
+        if (sane) { e += a * (sumOut[c] - e); mean += a * (meanOut[c] - mean); }
         out += juce::jmax (0.0f, e - mean * mean);   // (an uneven curve's direct current is no loudness)
     }
 
     // brought back to the level it came in with: more drive is denser, not quieter
     constexpr float nothing = 1.0e-9f;
-    v.energyIn += a * (sumIn - v.energyIn);
+    if (sane) v.energyIn += a * (sumIn - v.energyIn);
     const float goal = juce::jlimit (1.0f, juce::jmax (1.0f, g1), std::sqrt ((v.energyIn + nothing) / (out + nothing)));
-    const float m0 = v.makeup, ms = makeupGlide * (goal - m0) / (float) m;
+    const float m0 = v.makeup, ms = (n == kSubBlock ? whole : rest).makeup * (goal - m0) / (float) m;
     v.makeup = m0 + ms * (float) m;
     for (int c = 0; c < nc; ++c)
         for (int i = 0; i < m; ++i)
@@ -337,7 +347,8 @@ void ToneStage::runVoice (Voice& v, const float* amount, const float* const* y, 
         const float logFreq = std::log2 (v.freq), logQ = std::log2 (v.q);
         const bool moves = ! (juce::exactlyEqual (logFreq, v.logFreq) && juce::exactlyEqual (logQ, v.logQ));
         float drive0 = v.drive;
-        auto go = [this] (float& x, float to) noexcept { x = std::abs (to - x) < 1.0e-4f ? to : x + glide * (to - x); };
+        const float glide = (k == kSubBlock ? whole : rest).settings;
+        auto go = [glide] (float& x, float to) noexcept { x = std::abs (to - x) < 1.0e-4f ? to : x + glide * (to - x); };
         if (! v.shape.runs() && ! v.colour.runs())
         {
             v.logFreq = logFreq;
@@ -403,6 +414,7 @@ void ToneStage::runVoice (Voice& v, const float* amount, const float* const* y, 
 bool ToneStage::process (float* const* io, int nc, const float* const* extracted, int solo, int n) noexcept
 {
     bool shaping = false, colouring = false, following = false;
+    if (const int last = n % kSubBlock; last != 0 && last != restLength) { rest = glidesFor (last); restLength = last; }
     for (size_t b = 0; b < voices.size(); ++b)
     {
         auto& v = voices[b];

@@ -96,7 +96,11 @@ private:
     std::array<Voice, kMaxBands> voices;
     double fs = 48000.0;
     int numCh = 2, factorIndex = 0, latency = 0, spectralLate = 0, tail = 0;
-    float gateStep = 0.002f, glide = 0.05f, slowPole = 0.0017f, makeupGlide = 0.2f;
+    float gateStep = 0.002f, slowPole = 0.0017f;
+    /** How far settings and the level match get in a sub-block: a whole one, and the shorter one at the end of a host's block. */
+    struct Glides { float settings = 0.05f, makeup = 0.2f; } whole, rest;
+    int restLength = 0;
+    Glides glidesFor (int samples) const noexcept;
     bool starting = true;
     st::dsp::Oversampler oversampler;
     st::dsp::DelayLine delay, amountDelay;
