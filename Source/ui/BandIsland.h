@@ -12,7 +12,7 @@ std::unique_ptr<juce::Drawable> placementMenuIcon (Placement);
 /** A shape menu (item IDs = shape index + 1) with glyphs, current shape ticked. */
 juce::PopupMenu makeShapeMenu (int currentShape);
 
-/** Shape tab of the island (glyph in the band's colour + name); click opens the shape menu, wheel steps. */
+/** Shape tab of the island (glyph in the band's colour + name); click opens the shape menu, wheel steps, right-click: the parameter's menu. */
 class ShapeButton : public juce::Component, public juce::SettableTooltipClient
 {
 public:
@@ -35,7 +35,7 @@ private:
     void setIndex (int);
 };
 
-/** Placement tab of the island (icon in the band's colour + name). */
+/** Placement tab of the island (icon in the band's colour + name), with the same gestures. */
 class PlacementButton : public juce::Component, public juce::SettableTooltipClient
 {
 public:
@@ -44,12 +44,15 @@ public:
     void mouseEnter (const juce::MouseEvent&) override { repaint(); }
     void mouseExit (const juce::MouseEvent&) override { repaint(); }
     void mouseDown (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
 private:
+    juce::RangedAudioParameter& param;
     juce::UndoManager& undo;
     juce::ParameterAttachment attachment;
     juce::Colour colour;
     int index = 0;
+    st::WheelTurn wheel;
 };
 
 //==============================================================================
@@ -146,7 +149,7 @@ private:
     std::unique_ptr<juce::Component> threshold, autoBox, triggerButton, flavour;
     std::unique_ptr<juce::Button> gainQButton, followButton;
 
-    IslandButton powerButton { st::icons::Icon::power, "Band on / off (Alt-click the dot)" };
+    IslandButton powerButton { st::icons::Icon::power, juce::String ("Band on / off (") + st::platform::kAltKey + "-click the dot)" };
     IslandButton dynamicsButton { st::icons::Icon::dynamics, "Dynamics settings" };
     IslandButton toneButton { st::icons::Icon::drive, "Tone: transient, sustain and saturation" };
     IslandButton listenButton { st::icons::Icon::headphones, "Listen to this band on its own" };

@@ -324,6 +324,7 @@ FooterBar::FooterBar (StEqProcessor& p)
 {
     mode.setFlatStyle (true);
     resolution.setFlatStyle (true);
+    for (auto* latency : { &mode, &resolution }) latency->setTakesWheel (false);
     resolution.setCaption ("Res");
     character.setFlatStyle (true);
     character.setCaption ("Character");
@@ -337,6 +338,7 @@ FooterBar::FooterBar (StEqProcessor& p)
 
     analyzer.load (proc.uiState);
     analyzerButton.setDropdownArrow (true);
+    analyzerButton.setTooltip ("Analyzer. Its line turns red where another ST EQ is loud at the same frequencies");
     analyzerButton.onClick = [this] { showAnalyzerMenu(); };
     instancesButton.setDropdownArrow (true);
     instancesButton.onClick = [this] { if (onInstancesRequested) onInstancesRequested(); };
@@ -443,7 +445,7 @@ void FooterBar::showAnalyzerMenu()
     m.addSeparator();
     m.addItem (juce::PopupMenu::Item ("Freeze (build maximum)").setTicked (a.freeze).setAction ([a, apply] { auto s = a; s.freeze = ! s.freeze; apply (s); }));
     m.addItem (juce::PopupMenu::Item ("Spectrum Grab").setTicked (a.grab).setAction ([a, apply] { auto s = a; s.grab = ! s.grab; apply (s); }));
-    m.addItem (juce::PopupMenu::Item ("Show Collisions").setTicked (a.collisions).setAction ([a, apply] { auto s = a; s.collisions = ! s.collisions; apply (s); }));
+    m.addItem (juce::PopupMenu::Item ("Show Collisions (red: another ST EQ is loud there, too)").setTicked (a.collisions).setAction ([a, apply] { auto s = a; s.collisions = ! s.collisions; apply (s); }));
     m.addSeparator();
     m.addItem (juce::PopupMenu::Item ("EQ Match...").setAction ([safe = juce::Component::SafePointer<FooterBar> (this)] { if (safe != nullptr && safe->onMatchRequested) safe->onMatchRequested(); }));
     st::showMenu (m, &analyzerButton);

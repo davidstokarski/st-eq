@@ -189,6 +189,15 @@ namespace
 
         juce::Array<int> targets() const { return BandGroup::membersOf (proc, getSelection ? getSelection() : juce::Array<int> { band }, band, suffix); }
         void step (const juce::String& name) { st::StateUndoManager::takeValuesOf (&proc.undoManager); proc.undoManager.beginNewTransaction (name); }
+        /** The parameter's menu (right-click). */
+        void showMenu (const std::function<void (juce::PopupMenu&)>& addItems = {}) { st::showParameterMenu (*this, proc.bandParam (band, suffix), [this] { reset(); }, addItems); }
+        virtual void reset()
+        {
+            auto& p = proc.bandParam (band, suffix);
+            step ("Reset value");
+            for (int b : targets()) proc.setBandValue (b, suffix, p.convertFrom0to1 (p.getDefaultValue()));
+            repaint();
+        }
     };
 
     struct ThresholdControl : GroupControl
@@ -200,10 +209,11 @@ namespace
             BandGroup::setAutomatic (proc, targets(), on);
             repaint();
         }
+        void reset() override { setAutomatic (true); }
     };
 
     /** Threshold meter + slider of the dynamics section: trigger level (green -> yellow), threshold handle. Drag and wheel move the
-        threshold from where it is, also from automatic; double-click types it, Cmd-click returns to automatic. */
+        threshold from where it is, also from automatic; double-click types it, Cmd-click returns to automatic, right-click: its menu. */
     struct ThresholdMeter : ThresholdControl
     {
         float level = -100.0f, thresh = -30.0f;
@@ -215,7 +225,7 @@ namespace
 
         ThresholdMeter (StEqProcessor& p, int b, const std::function<juce::Array<int>()>& s) : ThresholdControl (p, b, s), group (p)
         {
-            setTooltip ("Threshold: drag or scroll (Shift = fine), double-click to type, Cmd-click (or A) for automatic");
+            setTooltip (juce::String ("Threshold: drag or scroll (Shift = fine), double-click to type, ") + st::platform::kCmdKey + "-click (or A) for automatic");
             setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
         }
 
@@ -253,7 +263,11 @@ namespace
         void mouseExit (const juce::MouseEvent&) override { repaint(); }
         void mouseDown (const juce::MouseEvent& e) override
         {
-            if (e.mods.isPopupMenu()) return;
+            if (e.mods.isPopupMenu())
+            {
+                showMenu ([this] (juce::PopupMenu& m) { m.addItem ("Enter value...", [safe = juce::Component::SafePointer<ThresholdMeter> (this)] { if (safe != nullptr) safe->type(); }); });
+                return;
+            }
             st::WheelTurn::endAny();
             if (e.mods.isAltDown() || e.mods.isCommandDown()) { setAutomatic (true); return; }
             step ("Threshold");
@@ -284,10 +298,11 @@ namespace
             if (first) step ("Threshold");
             group.turn (targets(), "dyn_thresh", steps, first);
         }
-        void mouseDoubleClick (const juce::MouseEvent& e) override
+        void mouseDoubleClick (const juce::MouseEvent& e) override { if (! e.mods.isAnyModifierKeyDown() && ! e.mods.isPopupMenu()) type(); }
+        void type()
         {
             auto* panel = getParentComponent();
-            if (panel == nullptr || e.mods.isAltDown() || e.mods.isCommandDown()) return;
+            if (panel == nullptr) return;
             entry.open (*panel, getBounds().withSizeKeepingCentre (52, 18), st::params::formatDb (BandGroup::thresholdNow (proc, band), 1), [this] (const juce::String& text)
             {
                 auto& p = proc.bandParam (band, "dyn_thresh");
@@ -322,7 +337,7 @@ namespace
             g.setColour (on ? t.text : t.textFaint);
             g.drawText ("A", r, juce::Justification::centred, false);
         }
-        void mouseDown (const juce::MouseEvent&) override { setAutomatic (! proc.getBand (band).dynAuto); }
+        void mouseDown (const juce::MouseEvent& e) override { if (e.mods.isPopupMenu()) showMenu(); else setAutomatic (! proc.getBand (band).dynAuto); }
     };
 
     /** Slope above the shape tab: just the value in grey (brighter on hover); click for the menu, wheel steps. A bell has its own
@@ -386,8 +401,9 @@ namespace
         }
         void mouseEnter (const juce::MouseEvent&) override { repaint(); }
         void mouseExit (const juce::MouseEvent&) override { repaint(); }
-        void mouseDown (const juce::MouseEvent&) override
+        void mouseDown (const juce::MouseEvent& e) override
         {
+            if (e.mods.isPopupMenu()) { showMenu(); return; }
             const float free = proc.getBand (band).trigger == Trigger::free ? 0.0f : 1.0f;
             step ("Trigger");
             for (int b : targets()) proc.setBandValue (b, suffix, free);
@@ -395,10 +411,9 @@ namespace
         }
     };
 
-    /** The saturation's flavour: click for the menu, wheel steps. */
+    /** The saturation's flavour: click for the menu. On or off changes the latency, so the wheel leaves it alone. */
     struct FlavourButton : GroupControl
     {
-        st::WheelTurn wheel;
         FlavourButton (StEqProcessor& p, int b, const std::function<juce::Array<int>()>& s) : GroupControl (p, b, s, "sat")
         {
             setTooltip ("Saturation of the band's own part of the sound. Natural and Linear Phase oversample it (a little more latency), Zero Latency does not");
@@ -424,7 +439,7 @@ namespace
         void mouseExit (const juce::MouseEvent&) override { repaint(); }
         void mouseDown (const juce::MouseEvent& e) override
         {
-            if (e.mods.isPopupMenu()) return;
+            if (e.mods.isPopupMenu()) { showMenu(); return; }
             juce::PopupMenu m;
             for (int i = 0; i < saturationNames.size(); ++i)
             {
@@ -432,10 +447,6 @@ namespace
                 if (i == 0) m.addSeparator();
             }
             st::showMenu (m, this, [safe = juce::Component::SafePointer<FlavourButton> (this)] (int r) { if (safe != nullptr && r > 0) { safe->step ("Saturation"); safe->set (r - 1); } });
-        }
-        void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
-        {
-            if (const int to = juce::jlimit (0, saturationNames.size() - 1, index() - turnList (wheel, this, proc.undoManager, "Saturation", e, w)); to != index()) set (to);
         }
     };
 
@@ -530,8 +541,9 @@ void ShapeButton::paint (juce::Graphics& g)
 
 void ShapeButton::mouseDown (const juce::MouseEvent& e)
 {
-    if (e.mods.isPopupMenu()) return;
-    st::showMenu (makeShapeMenu (index), this, [safe = juce::Component::SafePointer<ShapeButton> (this)] (int r) { if (safe == nullptr || r <= 0) return; safe->proc.undoManager.beginNewTransaction ("Shape"); safe->setIndex (r - 1); });
+    auto choose = [safe = juce::Component::SafePointer<ShapeButton> (this)] (int i) { if (safe == nullptr || i < 0) return; safe->proc.undoManager.beginNewTransaction ("Shape"); safe->setIndex (i); };
+    if (e.mods.isPopupMenu()) st::showParameterMenu (*this, proc.bandParam (band, "shape"), [choose] { choose ((int) Shape::bell); });
+    else st::showMenu (makeShapeMenu (index), this, [choose] (int r) { choose (r - 1); });
 }
 
 void ShapeButton::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
@@ -541,10 +553,10 @@ void ShapeButton::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWh
 
 //==============================================================================
 PlacementButton::PlacementButton (juce::RangedAudioParameter& p, juce::UndoManager& um, juce::Colour c)
-    : undo (um), attachment (p, [this] (float v) { index = juce::roundToInt (v); repaint(); }, &um), colour (c)
+    : param (p), undo (um), attachment (p, [this] (float v) { index = juce::roundToInt (v); repaint(); }, &um), colour (c)
 {
     attachment.sendInitialUpdate();
-    setTooltip ("Stereo placement: both channels, left, right, mid or side only");
+    setTooltip ("Stereo placement: both channels, left, right, mid or side only (wheel to step)");
     setMouseCursor (juce::MouseCursor::PointingHandCursor);
 }
 
@@ -578,16 +590,22 @@ void PlacementButton::paint (juce::Graphics& g)
 
 void PlacementButton::mouseDown (const juce::MouseEvent& e)
 {
-    if (e.mods.isPopupMenu()) return;
+    auto choose = [safe = juce::Component::SafePointer<PlacementButton> (this)] (int i)
+    {
+        if (safe == nullptr || i < 0) return;
+        safe->undo.beginNewTransaction ("Stereo placement");
+        safe->attachment.setValueAsCompleteGesture ((float) i);
+    };
+    if (e.mods.isPopupMenu()) { st::showParameterMenu (*this, param, [choose] { choose ((int) Placement::stereo); }); return; }
     juce::PopupMenu m;
     for (int i = 0; i < placementNames.size(); ++i)
         m.addItem (juce::PopupMenu::Item (placementNames[i]).setID (i + 1).setTicked (i == index).setImage (placementMenuIcon ((Placement) i)));
-    st::showMenu (m, this, [safe = juce::Component::SafePointer<PlacementButton> (this)] (int r)
-    {
-        if (safe == nullptr || r <= 0) return;
-        safe->undo.beginNewTransaction ("Stereo placement");
-        safe->attachment.setValueAsCompleteGesture ((float) (r - 1));
-    });
+    st::showMenu (m, this, [choose] (int r) { choose (r - 1); });
+}
+
+void PlacementButton::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+{
+    if (const int to = juce::jlimit (0, placementNames.size() - 1, index - turnList (wheel, this, undo, "Stereo placement", e, w)); to != index) attachment.setValueAsCompleteGesture ((float) to);
 }
 
 //==============================================================================
