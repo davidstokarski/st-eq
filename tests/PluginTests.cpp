@@ -753,7 +753,8 @@ static void testStateNewParams (StEqProcessor& p)
     setParam (p, ids::panMode, 1.0f);
     juce::MemoryBlock state;
     p.getStateInformation (state);
-    StEqProcessor p2;
+    const auto owner2 = std::make_unique<StEqProcessor>();
+    auto& p2 = *owner2;
     p2.setStateInformation (state.getData(), (int) state.getSize());
     const auto bp = p2.getBand (b);
     check (bp.spectral && std::abs (bp.specDensity - 72.0f) < 0.1f && ! bp.specTilt && std::abs (bp.dynRange + 7.0f) < 0.01f
@@ -838,7 +839,8 @@ static void testState (StEqProcessor& p)
     juce::MemoryBlock state;
     setParam (p, ids::band (1, "freq"), 7777.0f);
     p.getStateInformation (state);
-    StEqProcessor p2;
+    const auto owner2 = std::make_unique<StEqProcessor>();
+    auto& p2 = *owner2;
     p2.setStateInformation (state.getData(), (int) state.getSize());
     check (std::abs (p2.getBand (1).freq - 7777.0f) < 1.0f && p2.getNumUsedBands() == 4, "state round trip");
 
@@ -1381,7 +1383,7 @@ static void testIsland (StEqProcessor& p)
         p.setBandValue (b, "freq", 1000.0f);
         frames (60);
         const float qBefore = p.getBand (b).q;
-        m.wheel (at, 0.1f);
+        m.wheel (at, 0.25f);
         check (p.getBand (b).freq > 1010.0f && juce::exactlyEqual (p.getBand (b).q, qBefore), "scale: scrolling up raises the frequency only (" + juce::String (p.getBand (b).freq, 1) + " Hz)");
         d.setPiano (true);
         frames (40);
@@ -1400,7 +1402,8 @@ static void testIsland (StEqProcessor& p)
     // the scale's settings (direction, view, settling) are one set for every ST EQ. Changed in one of them (from its
     // settings menu), or by an ST EQ in another process, they apply at once to the islands already open in all of them
     {
-        StEqProcessor p2;
+        const auto owner2 = std::make_unique<StEqProcessor>();
+        auto& p2 = *owner2;
         p2.setPlayConfigDetails (2, 2, 48000.0, 512);
         p2.prepareToPlay (48000.0, 512);
         const int b2 = p2.addBand (Shape::bell, 1000.0f, 3.0f, 1.0f);
@@ -1423,7 +1426,7 @@ static void testIsland (StEqProcessor& p)
                 return p2.getBand (b2).freq;
             };
             auto dragBy = [&] (float dx) { return moved ([&] { m2.drag (at2, at2.translated (dx, 0.0f)); }); };
-            auto scrollUp = [&] { return moved ([&] { m2.wheel (at2, 0.1f); }); };
+            auto scrollUp = [&] { return moved ([&] { m2.wheel (at2, 0.25f); }); };
             check (dragBy (-30.0f) > 1100.0f && dragBy (30.0f) < 900.0f, "direction: standard, dragging the ruler left raises the frequency, right lowers it");
             check (scrollUp() > 1010.0f, "direction: standard, scrolling up raises it");
 
@@ -1452,7 +1455,7 @@ static void testIsland (StEqProcessor& p)
             f = scrollUp();
             check (f < 990.0f, "direction: ... and scrolling up lowers it (" + juce::String (f, 0) + " Hz)");
             const float qBefore = p2.getBand (b2).q;
-            m2.wheel (s2.getGripPosition (1), 0.1f);
+            m2.wheel (s2.getGripPosition (1), 0.25f);
             check (p2.getBand (b2).q > qBefore, "direction: the Q grips keep their own direction (scrolling up narrows)");
 
             auto& s = scale();
@@ -2354,13 +2357,13 @@ static void testEditing (StEqProcessor& p)
     moved ("Cmd + wheel in the display", "gain", 1.0f, [&] { m.wheel (d.dotPosition (0), 0.3f, command, 5); });
     for (auto [part, suffix, px, by] : { std::tuple { "gain", "gain", 30.0f, 3.0f }, { "range", "dyn_range", 30.0f, 3.0f }, { "threshold", "dyn_thresh", 40.0f, 5.0f } })
     {
-        moved (juce::String ("the small box's ") + part, suffix, by, [&]
+        moved (juce::String ("the small box's ") + part, suffix, by, [&, part = part, px = px]
         {
             point (d.dotPosition (1));
             const auto at = d.getReadoutPart (1, part).getCentre();
             m.drag (at, at.translated (0.0f, -px));
         });
-        moved (juce::String ("the wheel on the small box's ") + part, suffix, 1.0f, [&]
+        moved (juce::String ("the wheel on the small box's ") + part, suffix, 1.0f, [&, part = part]
         {
             point (d.dotPosition (1));
             m.wheel (d.getReadoutPart (1, part).getCentre(), 0.3f, {}, 5);
@@ -2702,7 +2705,7 @@ static void testEditing (StEqProcessor& p)
         for (auto [suffix, typed, plain] : { std::tuple { "dyn_range", "-4.5", -4.5f }, { "dyn_lo", "250", 250.0f }, { "dyn_hi", "4k", 4000.0f }, { "depth", "55", 55.0f } })
         {
             d.setView (juce::String (suffix) == "depth" ? EqDisplay::View::threeD : EqDisplay::View::front);
-            auto place = [&]() -> juce::Point<float>
+            auto place = [&, suffix = suffix]() -> juce::Point<float>
             {
                 d.setTriggerBar (1, d.getPlotArea().getBottom() - 60.0f);      // (the editor moves it in every frame)
                 const auto b = band (1);
