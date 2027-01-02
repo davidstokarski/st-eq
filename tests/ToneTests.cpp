@@ -491,6 +491,34 @@ static void testFollowing()
     check (! band.isDynamic() && band.followsDynamics() && a.p->bandMeter (0).amount.load() > 0.5f && std::abs (a.p->bandMeter (0).dynDb.load()) < 1.0e-3f && a.p->bandMeter (0).levelDb.load() > -20.0f,
            "a band without a range shows its level and how far the tone is open");
 
+    // the external side chain opens it: the same sound with a silent and with a loud one
+    for (bool spectral : { false, true })
+    {
+        double second[2] {};
+        for (int loud : { 0, 1 })
+        {
+            auto q = std::make_unique<StEqProcessor>();
+            check (q->enableAllBuses() && q->hasSidechain(), "the side chain is there");
+            q->setRateAndBufferSizeDetails (fs, 512);
+            q->addBand (Shape::bell, 500.0f, 0.0f, 0.7f);
+            for (auto& [id, v] : { std::pair { "sat", 2.0f }, { "sat_drive", 60.0f }, { "tone_dyn", 1.0f }, { "dyn_auto", 0.0f }, { "dyn_thresh", -30.0f }, { "dyn_sc", 1.0f }, { "spectral", spectral ? 1.0f : 0.0f } })
+                q->setBandValue (0, id, v);
+            q->prepareToPlay (fs, 512);
+            juce::AudioBuffer<float> buf (4, 512);
+            juce::MidiBuffer midi;
+            const auto x = sine (500.0, 0.3, fs, 1.0)[0];
+            std::vector<float> y;
+            for (int pos = 0; pos + 512 <= (int) x.size(); pos += 512)
+            {
+                for (int c = 0; c < 4; ++c) buf.copyFrom (c, 0, x.data() + pos, 512, c < 2 ? 1.0f : (float) loud);
+                q->processBlock (buf, midi);
+                y.insert (y.end(), buf.getReadPointer (0), buf.getReadPointer (0) + 512);
+            }
+            second[loud] = toDb (toneLevel (y, 1000.0, fs) / toneLevel (y, 500.0, fs));
+        }
+        check (second[0] < -80.0 && second[1] > -45.0, juce::String (spectral ? "spectral" : "regular") + ": the side chain opens the tone (" + num (second[0]) + " / " + num (second[1]) + " dB)");
+    }
+
     // with a spectral band elsewhere the audio comes later than the detector: what it says is kept as long
     for (bool other : { false, true })
     {
