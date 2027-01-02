@@ -1486,19 +1486,19 @@ static void testIsland (StEqProcessor& p)
         const auto before = values();
         auto* panel = e.getBandPanel();
         const int closed = panel->getPreferredWidth();
-        panel->setExpanded (true);
+        panel->setSection (BandPanel::Section::dynamics);
         frames (60);
-        check (panel->isExpanded() && panel->getPreferredWidth() > closed + 40, "island: the dynamics section opens on any band with gain");
+        check (panel->getSection() == BandPanel::Section::dynamics && panel->getPreferredWidth() > closed + 40, "island: the dynamics section opens on any band with gain");
         for (int i = 0; i < 4; ++i) { panel->getScale().setPreference ((Scale::Preference) i); frames (10); }
         panel->getScale().setPreference (Scale::Preference::automatic);
-        panel->setExpanded (false);
+        panel->setSection (BandPanel::Section::none);
         frames (60);
         check (panel->getPreferredWidth() == closed, "island: and closes again");
         check (before == values(), "island: none of that touches a parameter");
         p.setBandValue (b, "shape", (float) (int) Shape::lowCut);
         frames (2);
-        panel->setExpanded (true);
-        check (! panel->isExpanded(), "island: no dynamics section for shapes without gain");
+        panel->setSection (BandPanel::Section::dynamics);
+        check (panel->getSection() == BandPanel::Section::none, "island: no dynamics section for shapes without gain");
         p.setBandValue (b, "shape", (float) (int) Shape::bell);
         frames (2);
     }
@@ -2508,6 +2508,207 @@ static void testEditing (StEqProcessor& p)
     for (auto* key : { "selection", "primary", "dynExpanded", "range", "autoRange", "piano", "winW", "winH", "scale" }) p.uiState.removeProperty (key, nullptr);
 }
 
+/** The island's tone section: its page, what opens it, its controls with one and several bands, the dot's mark and the small box. */
+static void testTonePage (StEqProcessor& p)
+{
+    std::cout << "The tone section\n";
+    using Section = BandPanel::Section;
+    clearBands (p);
+    p.presets.loadPreset (0);
+    const juce::StringArray keys { "selection", "primary", "dynExpanded", "toneExpanded" };
+    for (auto& key : keys) p.uiState.removeProperty (key, nullptr);
+    setParam (p, ids::mode3d, 0.0f);
+    std::unique_ptr<juce::AudioProcessorEditor> ed;
+    StEqEditor* e = nullptr;
+    auto open = [&]
+    {
+        ed.reset (p.createEditor());
+        e = dynamic_cast<StEqEditor*> (ed.get());
+        e->getDisplay().syncFromParameters();
+    };
+    auto frames = [&] (double seconds = 1.0) { for (int i = 0; i < juce::roundToInt (seconds * 60.0); ++i) e->getDisplay().advanceFrame (1.0 / 60.0); };
+    auto near = [] (float a, float b, float by = 0.05f) { return std::abs (a - b) < by; };
+    auto tone = [&p] (int b) { return p.getBand (b).tone; };
+    open();
+
+    // three bells, a cut; the middle one in the island
+    for (int b = 0; b < 3; ++b) p.addBand (Shape::bell, 200.0f * std::pow (5.0f, (float) b), 2.0f, 1.0f);
+    const int cut = p.addBand (Shape::lowCut, 40.0f, 0.0f, 1.0f, 3);
+    auto select = [&] (const juce::Array<int>& bands, int primary) { e->getDisplay().syncFromParameters(); e->getDisplay().setSelection (bands, primary); frames(); };
+    auto button = [&] (const juce::String& tip) -> juce::Button*
+    {
+        for (auto* c : e->getBandPanel()->getChildren())
+            if (auto* b = dynamic_cast<juce::Button*> (c); b != nullptr && b->getTooltip().startsWith (tip)) return b;
+        return nullptr;
+    };
+    auto press = [&] (const juce::String& tip) { if (auto* b = button (tip)) b->onClick(); else check (false, "there is a button \"" + tip + "\""); frames(); };
+    auto knob = [&] (const juce::String& suffix) -> st::Knob&
+    {
+        for (auto* c : e->getBandPanel()->getChildren())
+            if (auto* k = dynamic_cast<st::Knob*> (c); k != nullptr && k->getParameter().paramID.endsWith ("_" + suffix)) return *k;
+        jassertfalse;
+        return *dynamic_cast<st::Knob*> (e->getBandPanel()->getChildComponent (0));
+    };
+    auto flavour = [&]() -> juce::Component&
+    {
+        for (auto* c : e->getBandPanel()->getChildren())
+            if (auto* t = dynamic_cast<juce::SettableTooltipClient*> (c); t != nullptr && t->getTooltip().startsWith ("Saturation of the band's own")) return *c;
+        jassertfalse;
+        return *e->getBandPanel();
+    };
+    auto values = [&p] { juce::Array<float> v; for (auto* q : p.getParameters()) v.add (q->getValue()); return v; };
+
+    // ---- two pages in one place: opening and changing them leaves every parameter alone
+    select ({ 1 }, 1);
+    {
+        const auto before = values();
+        auto* panel = e->getBandPanel();
+        const int closed = panel->getPreferredWidth();
+        press ("Tone:");
+        const int wide = panel->getPreferredWidth();
+        check (panel->getSection() == Section::tone && wide > closed + 40 && knob ("trans").isVisible() && flavour().isVisible() && ! knob ("dyn_attack").isVisible()
+               && ! panel->getThresholdMeter().isVisible(), "the tone icon opens its page");
+        check ((bool) p.uiState.getProperty ("toneExpanded") && ! (bool) p.uiState.getProperty ("dynExpanded"), "... and the window remembers it");
+        press ("Dynamics settings");
+        check (panel->getSection() == Section::dynamics && panel->getPreferredWidth() == wide && knob ("dyn_attack").isVisible() && ! knob ("trans").isVisible() && ! flavour().isVisible(),
+               "the dynamics icon changes the page; the island keeps its size");
+        check (! (bool) p.uiState.getProperty ("toneExpanded") && (bool) p.uiState.getProperty ("dynExpanded"), "... remembered as before");
+        press ("Hide dynamics");
+        check (panel->getSection() == Section::none && panel->getPreferredWidth() == closed, "the same icon closes it");
+        check (before == values(), "none of that touches a parameter");
+        press ("Tone:");
+        for (auto* c : panel->getChildren())
+            for (auto* o : panel->getChildren())
+                if (c != o && c->isVisible() && o->isVisible() && knob ("trans").isVisible() && c->getY() > 75 && o->getY() > 75      // (under the scale)
+                    && dynamic_cast<st::Knob*> (c) == nullptr && dynamic_cast<st::Knob*> (o) == nullptr)
+                    check (! c->getBounds().reduced (1).intersects (o->getBounds().reduced (1)), "nothing overlaps: " + c->getBounds().toString() + " and " + o->getBounds().toString());
+        select ({ 1, 2 }, 1);
+        check (e->getBandPanel()->getSection() == Section::tone, "selecting more bands keeps the page");
+        select ({ cut }, cut);
+        e->getBandPanel()->setSection (Section::tone);
+        check (e->getBandPanel()->getSection() == Section::none && ! button ("Tone:")->isEnabled(), "no tone for shapes without a gain");
+    }
+
+    // ---- what a session had open
+    auto opensWith = [&] (bool dynamics, bool toneToo, Section expected, const juce::String& what)
+    {
+        ed.reset();
+        p.uiState.setProperty ("selection", "1", nullptr);
+        p.uiState.setProperty ("primary", 1, nullptr);
+        p.uiState.setProperty ("dynExpanded", dynamics, nullptr);
+        if (toneToo) p.uiState.setProperty ("toneExpanded", true, nullptr); else p.uiState.removeProperty ("toneExpanded", nullptr);
+        open();
+        check (e->getBandPanel() != nullptr && e->getBandPanel()->getSection() == expected, what);
+    };
+    opensWith (true, true, Section::none, "a section the band doesn't use stays closed");
+    p.setBandValue (1, "dyn_range", -3.0f);
+    p.setBandValue (1, "trans", 30.0f);
+    opensWith (true, false, Section::dynamics, "an earlier session opens its dynamics");
+    opensWith (false, true, Section::tone, "a session opens its tone");
+    opensWith (true, true, Section::dynamics, "one saved by an earlier version in between, its dynamics");
+    opensWith (false, false, Section::none, "and nothing if nothing was open");
+    p.setBandValue (1, "dyn_range", 0.0f);
+    p.setBandValue (1, "trans", 0.0f);
+
+    // ---- the dials: all selected bands with a gain, the drive only where something saturates; one undo step each
+    e->getBandPanel()->setSection (Section::tone);
+    frames();
+    auto drag = [&] (const juce::String& suffix, float up)
+    {
+        auto& k = knob (suffix);
+        const auto at = k.getDialBounds().getCentre();
+        st::pumpMessages (0.12);
+        MouseSim { k, {} }.drag (at, at.translated (0.0f, -up));
+        st::pumpMessages (0.12);
+        frames (0.2);
+    };
+    select ({ 0, 1, 2, cut }, 1);
+    e->getBandPanel()->setSection (Section::tone);
+    frames();
+    p.setBandValue (2, "trans", 10.0f);
+    st::pumpMessages (0.12);
+    p.undoManager.clearUndoHistory();
+    drag ("trans", 48.0f);
+    check (near (tone (0).transient, 0.2f, 0.005f) && near (tone (1).transient, 0.2f, 0.005f) && near (tone (2).transient, 0.3f, 0.005f), "48 px are 20 % of Transient, for all selected ("
+           + juce::String (tone (0).transient, 3) + " " + juce::String (tone (1).transient, 3) + " " + juce::String (tone (2).transient, 3) + ")");
+    check (near (tone (cut).transient, 0.0f, 0.0001f), "... but not for a cut");
+    p.undoManager.undo();
+    check (near (tone (0).transient, 0.0f, 0.001f) && near (tone (2).transient, 0.1f, 0.001f) && ! p.undoManager.canUndo(), "... and one undo step");
+    drag ("sus", -48.0f);
+    check (near (tone (0).sustain, -0.2f, 0.005f) && near (tone (2).sustain, -0.2f, 0.005f), "Sustain, too");
+    frames (0.2);
+    check (! knob ("sat_drive").isEnabled(), "no drive without a saturation");
+
+    // the flavour: the wheel steps, for all selected; then the drive, except where there is none
+    {
+        auto& tab = flavour();
+        st::pumpMessages (0.12);
+        p.undoManager.clearUndoHistory();
+        MouseSim { tab, {} }.wheel (tab.getLocalBounds().toFloat().getCentre(), -0.3f, {}, 2);
+        frames (0.2);
+        check (tone (1).saturation == Saturation::tube && tone (0).saturation == Saturation::tube && ! tone (cut).saturates(), "two notches: Tube, for all selected");
+        check (knob ("sat_drive").isEnabled(), "... and the drive is there");
+        while (p.undoManager.canUndo()) p.undoManager.undo();
+        check (! tone (0).saturates() && ! tone (1).saturates(), "... undone");
+        while (p.undoManager.canRedo()) p.undoManager.redo();
+        p.setBandValue (2, "sat", 0.0f);
+        frames (0.2);
+        drag ("sat_drive", 48.0f);
+        check (near (tone (1).drive, 0.5f, 0.005f) && near (tone (0).drive, 0.5f, 0.005f) && near (tone (2).drive, 0.4f, 0.0001f), "the drive moves where there is a saturation");
+    }
+
+    // ---- following: the threshold comes to this page and the small box has it, without a range
+    {
+        auto* panel = e->getBandPanel();
+        auto& display = e->getDisplay();
+        press ("Transient, sustain and saturation follow");
+        check (tone (0).followsDynamics && tone (1).followsDynamics && tone (2).followsDynamics && ! tone (cut).followsDynamics, "Dynamic: for all selected");
+        check (panel->getThresholdMeter().isVisible() && knob ("trans").isVisible() && button ("Dynamics settings")->getToggleState(), "... with the threshold on the tone's page");
+        check (! panel->getThresholdMeter().getBounds().intersects (knob ("trans").getBounds().reduced (3)), "... beside the dials");
+        MouseSim m { display, {} };
+        display.mouseMove (m.ev (display.dotPosition (1), {}));
+        frames (0.3);
+        check (display.getReadoutPart (1, "range").isEmpty() && ! display.getReadoutPart (1, "threshold").isEmpty(), "the small box shows the threshold, and no range");
+        // (the auto threshold's value comes from the sound: from a fixed one on)
+        for (int b = 0; b < 3; ++b) { p.setBandValue (b, "dyn_auto", 0.0f); p.setBandValue (b, "dyn_thresh", -30.0f); }
+        auto& meter = panel->getThresholdMeter();
+        const auto at = meter.getLocalBounds().toFloat().getCentre();
+        MouseSim { meter, {} }.drag (at, at.translated (0.0f, -40.0f));
+        check (near (p.getBand (0).dynThresh, -25.0f) && near (p.getBand (1).dynThresh, -25.0f), "its slider moves the bands that follow");
+        p.setBandValue (1, "dyn_bypass", 1.0f);
+        frames();
+        check (! meter.isVisible(), "dynamics off: a static tone has no threshold");
+        p.setBandValue (1, "dyn_bypass", 0.0f);
+    }
+
+    // ---- the marks at the dots, clearing, and what stays
+    {
+        st::pumpMessages (0.12);
+        p.undoManager.clearUndoHistory();
+        const auto before = values();
+        press ("Clear tone");
+        bool none = true;
+        for (int b = 0; b < 3; ++b)
+            for (auto* suffix : { "trans", "sus", "sat", "sat_drive", "tone_dyn" }) none = none && near (p.bandParam (b, suffix).getValue(), p.bandParam (b, suffix).getDefaultValue(), 1.0e-6f);
+        check (none && e->getBandPanel()->getSection() == Section::none, "Clear tone: all selected, and the page closes");
+        st::pumpMessages (0.12);
+        p.undoManager.undo();
+        bool same = true;
+        const auto after = values();
+        for (int i = 0; i < before.size(); ++i) same = same && std::abs (before[i] - after[i]) < 1.0e-4f;
+        check (same && ! p.undoManager.canUndo(), "... one undo step");
+        frames (0.2);
+        e->getBandPanel()->setSection (Section::dynamics);
+        frames();
+        press ("Clear dynamics");
+        check (! p.getBand (1).usesDynamics() && p.getBand (1).hasTone(), "Clear dynamics: the tone stays, and follows nothing");
+    }
+    ed.reset();
+    clearBands (p);
+    p.presets.loadPreset (0);
+    for (auto& key : keys) p.uiState.removeProperty (key, nullptr);
+}
+
 /** The window: the display gets what a drag adds, the island keeps its size; "Interface size" scales it all. */
 static void testWindow()
 {
@@ -2548,7 +2749,7 @@ static void testWindow()
         for (auto [width, height] : { std::pair { w.minWidth, w.minHeight }, { 1040, 620 }, { w.width, w.height }, { 1800, 1100 }, { w.maxWidth, w.maxHeight } })
         {
             ed->setSize (width, height);
-            e.getBandPanel()->setExpanded (dynamics);
+            e.getBandPanel()->setSection (dynamics ? BandPanel::Section::dynamics : BandPanel::Section::none);
             for (int i = 0; i < 90; ++i) d.advanceFrame (1.0 / 60.0);
             const auto box = e.getBandPanel()->getBounds();
             if (width == w.minWidth) island = { box.getWidth(), box.getHeight() };
@@ -2664,6 +2865,8 @@ static void testStoredPictures (StEqProcessor& p)
     d.setView (EqDisplay::View::top);                                      same ("the Top view");
     setParam (p, ids::band (1, "gain"), -5.0f);                            same ("a gain in the Top view");
     d.setView (EqDisplay::View::front);                                    same ("the front view again");
+    setParam (p, ids::band (1, "trans"), 40.0f);                           same ("a tone");
+    setParam (p, ids::band (1, "trans"), 0.0f);                            same ("no tone");
     p.removeBand (3);                                                      same ("removing a band");
     d.setSelection ({}, -1);                                               same ("selecting nothing");
 
@@ -3161,6 +3364,7 @@ static int runTests (const juce::StringArray& only)
     if (part ("cpu"))          testCpu (p);
     if (part ("interaction"))  testInteraction (p);
     if (part ("editing"))      testEditing (p);
+    if (part ("tonepage"))     testTonePage (p);
     if (part ("window"))       testWindow();
     if (part ("island"))       testIsland (p);
     if (part ("display3d"))    testDisplay3D (p);
@@ -3612,6 +3816,32 @@ struct SnapshotApp : juce::JUCEApplicationBase
         }, "32_largest_steep", 1.0f, {}, {}, { StEqEditor::windowSize.maxWidth, StEqEditor::windowSize.maxHeight } });
         for (float scale : { 0.75f, 1.5f })
             snap->jobs.push_back ({ dynamicBands (3.0f, "0,1,2"), "33_interface_" + juce::String (juce::roundToInt (scale * 100.0f)), scale, {}, pointAt ("gain") });
+        // the tone's page: untouched, static and following, on a regular and a spectral band, several bands, small windows
+        struct Tone { const char* name; float transient, sustain; Saturation saturation; bool dynamic, spectral, deep; float scale; juce::Point<int> size; };
+        for (const auto& t : { Tone { "34_tone_empty", 0.0f, 0.0f, Saturation::off, false, false, true, 1.0f, {} },
+                               Tone { "34b_tone", 45.0f, -30.0f, Saturation::tape, false, false, true, 1.0f, {} },
+                               Tone { "34c_tone_dynamic", 45.0f, -30.0f, Saturation::solidState, true, false, true, 1.0f, {} },
+                               Tone { "34d_tone_spectral_2d", 0.0f, 60.0f, Saturation::tube, true, true, false, 1.0f, {} },
+                               Tone { "34e_tone_smallest", 45.0f, -30.0f, Saturation::diode, true, false, true, 1.0f, least },
+                               Tone { "34f_tone_large", 45.0f, -30.0f, Saturation::solidState, false, false, true, 1.0f, large },
+                               Tone { "34g_tone_75", 45.0f, -30.0f, Saturation::solidState, true, false, true, 0.75f, {} } })
+            snap->jobs.push_back ({ [&p, dynamicBands, t]
+            {
+                dynamicBands (3.0f, t.spectral ? "0,1,2" : "1")();
+                setParam (p, ids::mode3d, t.deep ? 1.0f : 0.0f);
+                p.uiState.setProperty ("view3d", (int) EqDisplay::View::front, nullptr);
+                p.setBandValue (1, "dyn_range", t.spectral ? -3.0f : 0.0f);
+                p.setBandValue (1, "spectral", t.spectral ? 1.0f : 0.0f);
+                for (int b : { 1, 2 })
+                {
+                    p.setBandValue (b, "trans", t.transient);
+                    p.setBandValue (b, "sus", t.sustain);
+                    p.setBandValue (b, "sat", (float) (int) t.saturation);
+                    p.setBandValue (b, "tone_dyn", t.dynamic ? 1.0f : 0.0f);
+                }
+            }, t.name, t.scale, [] (StEqEditor& e) { e.getBandPanel()->setSection (BandPanel::Section::tone); }, {}, t.size });
+        snap->jobs.push_back ({ [&p, load, selectBands] { load ("Vocal Spectral Warmth"); setParam (p, ids::mode3d, 1.0f); selectBands ("2", 2); }, "35_tone_preset", 1.0f,
+                                [] (StEqEditor& e) { e.getBandPanel()->setSection (BandPanel::Section::tone); } });
         snap->jobs.push_back ({ [&p] { p.uiState.setProperty ("piano", false, nullptr); }, "99_end" });
         snap->startTimerHz (60);
     }

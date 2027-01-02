@@ -765,6 +765,32 @@ static void testToneParameters()
     check (none (p.getBand (pasted[0]).tone), "a factory preset has no tone of the sound before it");
 }
 
+/** The factory presets that show it: behind the released ones, whose places sessions remember; heard, and no louder than without. */
+static void testTonePresets()
+{
+    std::cout << "Tone: factory presets\n";
+    const juce::StringArray released { "Init", "Vocal Presence", "Vocal De-Harsh", "Vocal Resonance Tamer", "Podcast Voice", "Kick Punch", "Snare Crack", "Overheads Air",
+                                       "Bass Clarity", "Dynamic Low End", "Mix Bus Smile", "Mid/Side Width", "Tilt Darker", "Mastering Air", "Gentle Master Tilt",
+                                       "Telephone", "Hum Remover 50 Hz", "Hum Remover 60 Hz" };
+    Plugin a;
+    const auto& all = a.p->presets.getPresets();
+    for (int i = 0; i < released.size(); ++i) check (all[(size_t) i].name == released[i], released[i] + " is still preset " + juce::String (i));
+    int n = released.size();
+    for (auto [preset, sound] : { std::pair { "Drum Bus Snap", "drums" }, { "Bass Growl when Loud", "bass" }, { "Vocal Spectral Warmth", "voice" } })
+    {
+        check (all[(size_t) n].name == preset, juce::String (preset) + " comes after them");
+        const auto in = stereo (music (sound, a.fs));
+        a.p->presets.loadPreset (n++);
+        const auto with = a.play (in)[0];
+        for (int b = 0; b < kMaxBands; ++b)
+            for (auto* s : { "trans", "sus", "sat" }) a.band (b, s, 0.0f);
+        const auto without = a.play (in)[0];
+        const double louder = toDb (rms (with) / rms (without)), change = toDb (rms (minus (with, without)) / rms (without));
+        check (std::abs (louder) < 1.5 && change > -35.0, juce::String (preset) + ": " + num (louder, 2) + " dB louder, tone at " + num (change) + " dB");
+        std::cout << "  " << preset << ": " << num (louder, 2) << " dB louder than without tone, which is " << num (change) << " dB of it\n";
+    }
+}
+
 /** Processor time of tone alone: the same bands with and without it. */
 static void testToneCpu()
 {
@@ -823,7 +849,7 @@ int runToneTests (const juce::StringArray& only, int& numChecks)
     const std::pair<const char*, void (*)()> parts[] = {
         { "toneneutral", testNeutral }, { "tonelatency", testToneLatency }, { "toneplacement", testTonePlacement }, { "saturation", testSaturation },
         { "transient", testTransient }, { "tonedynamics", testFollowing }, { "tonespectral", testSpectralTone }, { "tonesolo", testToneSolo },
-        { "toneclicks", testToneClicks }, { "tonestress", testToneStress }, { "toneparams", testToneParameters }, { "tonecpu", testToneCpu }
+        { "toneclicks", testToneClicks }, { "tonestress", testToneStress }, { "toneparams", testToneParameters }, { "tonepresets", testTonePresets }, { "tonecpu", testToneCpu }
     };
     for (auto& [part, run] : parts)
         if (only.isEmpty() || only.contains (part)) run();
