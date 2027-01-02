@@ -256,6 +256,7 @@ void ToneStage::runShape (Voice& v, const float* const* y, const float* const* e
 
 void ToneStage::matchLevels (LevelMatch& match, float* const* driven, const float* const* still, int nc, float most, int n) const noexcept
 {
+    static constexpr float ramp[] { 1.0f, 2.0f, 3.0f, 4.0f };
     for (int pos = 0; pos < n;)
     {
         if (match.left == 0) match.left = matchPiece;
@@ -265,7 +266,7 @@ void ToneStage::matchLevels (LevelMatch& match, float* const* driven, const floa
             float* h = driven[c] + pos;
             const float* q = still[c] + pos;
             const float g = match.gain, step = match.step;
-            Float4 in4 = four (0.0f), out4 = in4, mean4 = in4, made4 = in4, madeMean4 = in4, g4 = four (g) + four (step) * Float4 { 1.0f, 2.0f, 3.0f, 4.0f };
+            Float4 in4 = four (0.0f), out4 = in4, mean4 = in4, made4 = in4, madeMean4 = in4, g4 = four (g) + four (step) * load4 (ramp);
             int i = 0;
             for (; i + 4 <= k; i += 4)
             {
