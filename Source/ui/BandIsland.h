@@ -1,5 +1,5 @@
 #pragma once
-#include "../PluginProcessor.h"
+#include "BandGroup.h"
 
 namespace steq
 {
@@ -29,6 +29,7 @@ private:
     juce::ParameterAttachment attachment;
     juce::Colour colour;
     int index = 0;
+    st::WheelTurn wheel;
     void setIndex (int);
 };
 
@@ -102,10 +103,14 @@ public:
     int getPreferredWidth() const noexcept { return juce::roundToInt (2.0f * half() * kScale) + 2 * marginX; }
 
     std::function<void()> onRemove, onPrevious, onNext, onSplit, onSizeChanged;
+    /** The bands selected now (with this one): the dials and the threshold take them all along. */
+    std::function<juce::Array<int>()> getSelection;
 
     /** One frame: state, easing, the frequency scale, meters. */
     void advance (double dt);
     st::FrequencyScale& getScale() noexcept { return *scale; }
+    /** The threshold's slider (dynamics section). */
+    juce::Component& getThresholdMeter() noexcept { return *threshold; }
     /** Listening to this band alone (the headphones icon; released when the island goes away). */
     void setListening (bool);
     bool isListening() const;
@@ -128,7 +133,7 @@ private:
     std::unique_ptr<ShapeButton> shape;
     std::unique_ptr<PlacementButton> placement;
     std::unique_ptr<st::Dropdown> slope;
-    std::unique_ptr<st::Knob> gain, attack, release, density, depth;
+    std::unique_ptr<GroupKnob> gain, attack, release, density, depth;
     std::unique_ptr<juce::Component> threshold, autoBox, triggerButton;
     std::unique_ptr<juce::Button> gainQButton;
 
@@ -151,7 +156,7 @@ private:
     juce::Image backgroundCache;
     float cacheScale = 0.0f;
     BandParams lastParams;
-    bool last3d = false, stateKnown = false;
+    bool last3d = false, stateKnown = false, showsThreshold = false;
     int lastHoverMask = 0;
 
     /** Eased 0..1: dynamics section open, spectral controls, 3D mode (depth knob). */

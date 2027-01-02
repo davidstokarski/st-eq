@@ -169,27 +169,52 @@ namespace
     }
 
     //==========================================================================
-    /** Threshold meter + slider of the dynamics section: trigger level (green -> yellow), threshold handle.
-        The top of the travel is "auto". Drag sets a manual threshold, double-click returns to auto. */
-    struct ThresholdMeter : juce::Component, juce::SettableTooltipClient
+    /** What the threshold's controls act on: this band and the dynamic ones selected with it. */
+    struct ThresholdControl : juce::Component, juce::SettableTooltipClient
     {
         StEqProcessor& proc;
         const int band;
+        const std::function<juce::Array<int>()>& getSelection;
+        ThresholdControl (StEqProcessor& p, int b, const std::function<juce::Array<int>()>& s) : proc (p), band (b), getSelection (s) {}
+
+        juce::Array<int> targets() const { return BandGroup::membersOf (proc, getSelection ? getSelection() : juce::Array<int> { band }, band, "dyn_thresh"); }
+        void step (const juce::String& name) { st::StateUndoManager::takeValuesOf (&proc.undoManager); proc.undoManager.beginNewTransaction (name); }
+        void setAutomatic (bool on)
+        {
+            step ("Auto threshold");
+            BandGroup::setAutomatic (proc, targets(), on);
+            repaint();
+        }
+    };
+
+    /** Threshold meter + slider of the dynamics section: trigger level (green -> yellow), threshold handle. Drag and wheel move the
+        threshold from where it is, also from automatic; double-click types it, Cmd-click returns to automatic. */
+    struct ThresholdMeter : ThresholdControl
+    {
         float level = -100.0f, thresh = -30.0f;
-        bool dragging = false;
+        BandGroup group;
+        st::ValueDrag drag;
+        st::WheelTurn wheel;
+        st::ValueEntry entry;
         static constexpr float lo = -80.0f, hi = 0.0f;
 
-        ThresholdMeter (StEqProcessor& p, int b) : proc (p), band (b)
+        ThresholdMeter (StEqProcessor& p, int b, const std::function<juce::Array<int>()>& s) : ThresholdControl (p, b, s), group (p)
         {
-            setTooltip ("Threshold: drag to set, double-click (or A) for automatic");
+            setTooltip ("Threshold: drag or scroll (Shift = fine), double-click to type, Cmd-click (or A) for automatic");
             setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
         }
 
         juce::Rectangle<float> bar() const { return getLocalBounds().toFloat().withSizeKeepingCentre (5.0f, (float) getHeight() - 2.0f); }
         float yFor (float db) const { const auto b = bar(); return juce::jmap (juce::jlimit (lo, hi, db), lo, hi, b.getBottom(), b.getY() + 6.0f); }
-        float dbFor (float y) const { const auto b = bar(); return juce::jmap (y, b.getBottom(), b.getY() + 6.0f, lo, hi); }
+        bool isInUse() const { return drag.isActive() || isMouseOver(); }
 
-        void update (float l, float th) { if (std::abs (l - level) > 0.2f || std::abs (th - thresh) > 0.1f) { level = l; thresh = th; repaint(); } }
+        /** True if the number beside it has changed, too. */
+        bool update (float l, float th)
+        {
+            const bool other = std::abs (th - thresh) > 0.1f || (isInUse() && std::abs (th - thresh) > 0.005f);
+            if (std::abs (l - level) > 0.2f || other) { level = l; thresh = th; repaint(); }
+            return other && isInUse();
+        }
 
         void paint (juce::Graphics& g) override
         {
@@ -205,38 +230,70 @@ namespace
             }
             const bool autoOn = proc.getBand (band).dynAuto;
             const float y = yFor (thresh);
-            g.setColour (autoOn ? t.textDim : t.text);
+            g.setColour (autoOn && ! isInUse() ? t.textDim : t.text);
             g.fillRoundedRectangle (juce::Rectangle<float> ((float) getWidth() - 2.0f, 3.0f).withCentre ({ b.getCentreX(), y }), 1.5f);
         }
 
+        void mouseEnter (const juce::MouseEvent&) override { repaint(); }
+        void mouseExit (const juce::MouseEvent&) override { repaint(); }
         void mouseDown (const juce::MouseEvent& e) override
         {
-            dragging = true;
-            proc.undoManager.beginNewTransaction ("Threshold");
-            proc.bandParam (band, "dyn_thresh").beginChangeGesture();
-            mouseDrag (e);
+            if (e.mods.isPopupMenu()) return;
+            st::WheelTurn::endAny();
+            if (e.mods.isAltDown() || e.mods.isCommandDown()) { setAutomatic (true); return; }
+            step ("Threshold");
+            auto& p = proc.bandParam (band, "dyn_thresh");
+            group.begin (targets(), "dyn_thresh");
+            drag.begin (*this, e, p.convertTo0to1 (BandGroup::thresholdNow (proc, band)), st::feel::pixelsFor (p));
         }
         void mouseDrag (const juce::MouseEvent& e) override
         {
-            if (! dragging) return;
-            auto& p = proc.bandParam (band, "dyn_thresh");
-            if (proc.getBand (band).dynAuto) proc.setBandValue (band, "dyn_auto", 0.0f);
-            p.setValueNotifyingHost (p.convertTo0to1 (juce::jlimit (lo, hi, dbFor (e.position.y))));
+            if (! drag.isActive()) return;
+            drag.move (e);
+            group.moveBy (drag.getLastStep());
         }
-        void mouseUp (const juce::MouseEvent&) override
+        void mouseUp (const juce::MouseEvent& e) override
         {
-            if (dragging) proc.bandParam (band, "dyn_thresh").endChangeGesture();
-            dragging = false;
+            if (! drag.isActive()) return;
+            group.end();
+            st::StateUndoManager::takeValuesOf (&proc.undoManager);
+            drag.end (e);
+            repaint();
         }
-        void mouseDoubleClick (const juce::MouseEvent&) override { proc.setBandValue (band, "dyn_auto", 1.0f); }
+        void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
+        {
+            const float steps = st::feel::wheelSteps (e, w);
+            if (juce::exactlyEqual (steps, 0.0f)) return;
+            st::ValueEntry::closeAny();
+            const bool first = wheel.begins (this);
+            if (first) step ("Threshold");
+            group.turn (targets(), "dyn_thresh", steps, first);
+        }
+        void mouseDoubleClick (const juce::MouseEvent& e) override
+        {
+            auto* panel = getParentComponent();
+            if (panel == nullptr || e.mods.isAltDown() || e.mods.isCommandDown()) return;
+            entry.open (*panel, getBounds().withSizeKeepingCentre (52, 18), st::params::formatDb (BandGroup::thresholdNow (proc, band), 1), [this] (const juce::String& text)
+            {
+                auto& p = proc.bandParam (band, "dyn_thresh");
+                const auto v = st::params::readValue (p, text);
+                if (! v) return;
+                step ("Threshold");
+                group.begin (targets(), "dyn_thresh");
+                group.set (*v);
+                group.end();
+            });
+        }
     };
 
     /** "A" box above the threshold meter: automatic threshold on / off. */
-    struct AutoBox : juce::Component, juce::SettableTooltipClient
+    struct AutoBox : ThresholdControl
     {
-        StEqProcessor& proc;
-        const int band;
-        AutoBox (StEqProcessor& p, int b) : proc (p), band (b) { setTooltip ("Automatic threshold"); setMouseCursor (juce::MouseCursor::PointingHandCursor); }
+        AutoBox (StEqProcessor& p, int b, const std::function<juce::Array<int>()>& s) : ThresholdControl (p, b, s)
+        {
+            setTooltip ("Automatic threshold");
+            setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        }
         void paint (juce::Graphics& g) override
         {
             const auto& t = st::Theme::get();
@@ -250,12 +307,7 @@ namespace
             g.setColour (on ? t.text : t.textFaint);
             g.drawText ("A", r, juce::Justification::centred, false);
         }
-        void mouseDown (const juce::MouseEvent&) override
-        {
-            proc.undoManager.beginNewTransaction ("Auto threshold");
-            proc.setBandValue (band, "dyn_auto", proc.getBand (band).dynAuto ? 0.0f : 1.0f);
-            repaint();
-        }
+        void mouseDown (const juce::MouseEvent&) override { setAutomatic (! proc.getBand (band).dynAuto); }
     };
 
     /** Slope above the shape tab: just the value in grey (brighter on hover); click for the menu, wheel steps. A bell has its own
@@ -264,6 +316,7 @@ namespace
     {
         StEqProcessor& proc;
         const int band;
+        st::WheelTurn wheel;
         SlopeBox (StEqProcessor& p, int b) : st::Dropdown (p.bandParam (b, "slope"), &p.undoManager), proc (p), band (b) {}
 
         void pick (int slope)
@@ -283,11 +336,10 @@ namespace
         {
             const auto p = proc.getBand (band);
             if (p.shape != Shape::bell) { st::Dropdown::mouseWheelMove (e, w); return; }
-            const float d = std::abs (w.deltaY) > std::abs (w.deltaX) ? w.deltaY : -w.deltaX;
-            if (std::abs (d) <= 0.01f) return;
+            const int step = wheel.entries (this, st::feel::wheelSteps (e, w));
             const auto& all = slopesFor (p.shape);
-            const int n = (int) all.size(), at = (int) (std::find (all.begin(), all.end(), p.slope) - all.begin());
-            pick (all[(size_t) ((at + (d > 0.0f ? -1 : 1) + n) % n)]);
+            const int n = (int) all.size(), at = (int) (std::find (all.begin(), all.end(), p.slope) - all.begin()), to = juce::jlimit (0, n - 1, at - step);
+            if (to != at) pick (all[(size_t) to]);
         }
         void paint (juce::Graphics& g) override
         {
@@ -422,11 +474,9 @@ void ShapeButton::mouseDown (const juce::MouseEvent& e)
     st::showMenu (makeShapeMenu (index), this, [safe = juce::Component::SafePointer<ShapeButton> (this)] (int r) { if (safe != nullptr && r > 0) safe->setIndex (r - 1); });
 }
 
-void ShapeButton::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w)
+void ShapeButton::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
-    const float d = std::abs (w.deltaY) > std::abs (w.deltaX) ? w.deltaY : -w.deltaX;
-    if (std::abs (d) < 0.01f) return;
-    setIndex ((index + (d > 0 ? -1 : 1) + shapeNames.size()) % shapeNames.size());
+    if (const int to = juce::jlimit (0, shapeNames.size() - 1, index - wheel.entries (this, st::feel::wheelSteps (e, w))); to != index) setIndex (to);
 }
 
 //==============================================================================
@@ -500,9 +550,10 @@ BandPanel::BandPanel (StEqProcessor& p, int b, int selected, bool expand) : proc
     slope->setTooltip ("Filter slope; a bell steeper than 12 dB/oct has a flat top (mouse wheel over a cut filter's dot steps it)");
     gainQButton = std::make_unique<TextToggle> ("Gain-Q", "Gain-Q interaction: analog-style bells that narrow as the gain increases", col);
 
-    auto knob = [&] (std::unique_ptr<st::Knob>& k, const char* id, const char* tip)
+    auto knob = [&] (std::unique_ptr<GroupKnob>& k, const char* id, const char* tip)
     {
-        k = std::make_unique<st::Knob> (P (id), um, "");
+        k = std::make_unique<GroupKnob> (proc, band, id);
+        k->getSelection = [this] { return getSelection ? getSelection() : juce::Array<int> { band }; };
         k->setSize (st::Knob::Size::mini);
         k->setLook (st::Knob::Look::glass);
         k->setColour (col);
@@ -516,12 +567,12 @@ BandPanel::BandPanel (StEqProcessor& p, int b, int selected, bool expand) : proc
     knob (depth, "depth", "Depth (3D mode): moves the band back. Boosts get wider with small room reflections; cuts leave the centre and move to the sides");
     gain->setRecessed (true);
     gain->setBipolar (true);
-    gain->setRimParameter (&P ("dyn_range"), "Range", false);
+    gain->setRing ("dyn_range", "Range");
     gain->setRimStyle (st::Knob::RimStyle::range);
     gain->setRimActivitySource ([this] { return proc.bandMeter (band).dynDb.load (std::memory_order_relaxed); });
 
-    threshold = std::make_unique<ThresholdMeter> (proc, band);
-    autoBox = std::make_unique<AutoBox> (proc, band);
+    threshold = std::make_unique<ThresholdMeter> (proc, band, getSelection);
+    autoBox = std::make_unique<AutoBox> (proc, band, getSelection);
     triggerButton = std::make_unique<TriggerButton> (proc, band);
 
     for (juce::Component* c : { (juce::Component*) shape.get(), (juce::Component*) placement.get(), (juce::Component*) slope.get(), (juce::Component*) gainQButton.get(),
@@ -634,8 +685,10 @@ void BandPanel::advance (double dt)
 
     if (expAmt.current > 0.02f)
     {
-        auto& m = proc.bandMeter (band);
-        static_cast<ThresholdMeter*> (threshold.get())->update (m.levelDb.load(), m.thresholdDb.load());
+        auto* meter = static_cast<ThresholdMeter*> (threshold.get());
+        const bool used = meter->isInUse();
+        if (meter->update (proc.bandMeter (band).levelDb.load(), BandGroup::thresholdNow (proc, band)) || used != showsThreshold) repaint();
+        showsThreshold = used;
     }
 
     const bool notes = (bool) proc.uiState.getProperty ("piano", false);
@@ -762,7 +815,7 @@ void BandPanel::resized()
     // dynamics section, around its own middle
     const float m = sectionX(), sp = specAmt.current;
     autoBox->setBounds (box (m - 122.0f, 86.0f, 20.0f, 15.0f));
-    threshold->setBounds (box (m - 122.0f, 139.0f, 18.0f, 84.0f));
+    threshold->setBounds (box (m - 122.0f, 134.0f, 18.0f, 74.0f));
     knobBox (*attack, m - 74.0f + 2.0f * sp, 108.0f, 20.0f, false);
     knobBox (*release, m - 18.0f - 10.0f * sp, 108.0f, 20.0f, false);
     knobBox (*density, m + 20.0f, 108.0f, 20.0f, false);
@@ -902,7 +955,7 @@ void BandPanel::paintOverChildren (juce::Graphics& g)
     if (numSelected > 1)
     {
         g.setFont (st::fonts::semibold (ui (13.5f)));
-        g.setColour (ink::value);
+        g.setColour (ink::label);
         g.drawText (juce::String (numSelected) + " selected", box (x1 - 76.0f, 88.0f, 120.0f, 17.0f).toFloat(), juce::Justification::centredLeft, false);
     }
 
@@ -921,6 +974,7 @@ void BandPanel::paintOverChildren (juce::Graphics& g)
         caption (*attack, "Attack", m - 74.0f + 2.0f * sp, a);
         caption (*release, "Release", m - 18.0f - 10.0f * sp, a);
         if (sp > 0.02f) caption (*density, "Density", m + 20.0f, a * sp);
+        if (showsThreshold) paintCaption (g, toLocal (m - 116.0f, 180.0f), { { juce::String(), signedDb (BandGroup::thresholdNow (proc, band), false) } }, 12.5f, a);
     }
 }
 
