@@ -1128,6 +1128,7 @@ static void testInteraction (StEqProcessor& p)
         te->setText ("A4");
         te->onReturnKey();
         check (std::abs (p.getBand (0).freq - 440.0f) < 0.5f, "typing a note name sets the frequency (" + juce::String (p.getBand (0).freq, 1) + ")");
+        check (formatFrequency (978.503f) == "979 Hz" && formatFrequency (62.53f) == "62.5 Hz" && formatFrequency (1234.0f) == "1.23 kHz", "a frequency is shown without needless decimals: " + formatFrequency (978.503f));
     }
     else check (false, "double-click on a dot opens value entry");
 

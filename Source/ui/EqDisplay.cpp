@@ -43,7 +43,7 @@ void AnalyzerSettings::save (juce::ValueTree& ui) const
 juce::String formatFrequency (float hz)
 {
     if (hz >= 1000.0f) return juce::String (hz / 1000.0f, hz >= 10000.0f ? 1 : 2) + " kHz";
-    return juce::String (hz, hz < 100.0f ? 1 : 0) + " Hz";
+    return (hz < 100.0f ? juce::String (hz, 1) : juce::String (juce::roundToInt (hz))) + " Hz";     // (0 decimals would mean all of them)
 }
 
 juce::String noteName (float hz)
