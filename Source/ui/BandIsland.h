@@ -136,7 +136,7 @@ private:
     Section section = Section::none;
     bool latchedSolo = false;
 
-    std::unique_ptr<st::FrequencyScale> scale;
+    std::unique_ptr<GroupScale> scale;
     std::unique_ptr<ShapeButton> shape;
     std::unique_ptr<PlacementButton> placement;
     std::unique_ptr<st::Dropdown> slope;

@@ -2508,6 +2508,167 @@ static void testEditing (StEqProcessor& p)
     for (auto* key : { "selection", "primary", "dynExpanded", "range", "autoRange", "piano", "winW", "winH", "scale" }) p.uiState.removeProperty (key, nullptr);
 }
 
+/** A drag whose band goes, or whose window closes, in the middle of it; text fields that are only looked at; the Q of several bands. */
+static void testInterrupted (StEqProcessor& p)
+{
+    std::cout << "Editing: interrupted, looked at\n";
+    using MK = juce::ModifierKeys;
+    const MK lb (MK::leftButtonModifier);
+    clearBands (p);
+    p.presets.loadPreset (0);
+    setParam (p, ids::mode3d, 0.0f);
+    auto forget = [&] { for (auto* key : { "selection", "primary", "dynExpanded", "toneExpanded", "range", "autoRange", "winW", "winH", "scale", "view3d" }) p.uiState.removeProperty (key, nullptr); };
+    forget();
+    std::unique_ptr<juce::AudioProcessorEditor> ed;
+    auto editor = [&]() -> StEqEditor& { return *dynamic_cast<StEqEditor*> (ed.get()); };
+    auto frames = [&] (double seconds = 1.0) { for (int i = 0; i < juce::roundToInt (seconds * 60.0); ++i) editor().getDisplay().advanceFrame (1.0 / 60.0); };
+    auto near = [] (float a, float b, float by = 0.05f) { return std::abs (a - b) < by; };
+    auto band = [&p] (int b) { return p.getBand (b); };
+    auto open = [&]
+    {
+        ed.reset();
+        clearBands (p);
+        for (int b = 0; b < 3; ++b)
+        {
+            p.addBand (Shape::bell, 200.0f * std::pow (5.0f, (float) b), 4.123f - 3.0f * (float) b, 1.0f + (float) b);
+            p.setBandValue (b, "dyn_range", -4.321f - (float) b);
+        }
+        p.setBandValue (1, "dyn_trig", 1.0f);
+        p.uiState.setProperty ("selection", "0,1,2", nullptr);
+        p.uiState.setProperty ("primary", 1, nullptr);
+        p.uiState.setProperty ("dynExpanded", true, nullptr);
+        ed.reset (p.createEditor());
+        editor().getDisplay().syncFromParameters();
+        frames();
+    };
+    // every gesture the host was told about, still open ones counted
+    struct Gestures : juce::AudioProcessorListener
+    {
+        std::map<int, int> open;
+        void audioProcessorParameterChanged (juce::AudioProcessor*, int, float) override {}
+        void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails&) override {}
+        void audioProcessorParameterChangeGestureBegin (juce::AudioProcessor*, int i) override { ++open[i]; }
+        void audioProcessorParameterChangeGestureEnd (juce::AudioProcessor*, int i) override { --open[i]; }
+        bool closed() const { for (auto& [i, n] : open) if (n != 0) return false; return true; }
+    } gestures;
+    p.addListener (&gestures);
+
+    // ---- a text field that is opened and left, or stepped through with Tab, changes nothing
+    for (auto [part, what] : { std::pair { "gain", "gain" }, { "q", "Q" }, { "range", "range" }, { "threshold", "threshold" } })
+    {
+        open();
+        auto& d = editor().getDisplay();
+        MouseSim m { d, {} };
+        d.mouseMove (m.ev (d.dotPosition (1), {}));
+        const std::array<BandParams, 3> before { band (0), band (1), band (2) };
+        m.doubleClick (d.getReadoutPart (1, part).getCentre());
+        auto* field = st::testing::openField (d);
+        check (field != nullptr, juce::String ("a double-click opens the ") + what);
+        if (field != nullptr) field->onFocusLost();
+        bool same = true;
+        for (int b = 0; b < 3; ++b) same = same && band (b) == before[(size_t) b];
+        check (same, juce::String ("a ") + what + " that is only looked at stays, with all selected bands (" + juce::String (band (0).gain, 3) + " " + juce::String (band (1).gain, 3) + " " + juce::String (band (0).q, 3) + ")");
+    }
+
+    // ---- the bracket's grips on the island move the Q of all selected bands
+    {
+        open();
+        auto& scale = editor().getBandPanel()->getScale();
+        MouseSim s { scale, {} };
+        const auto at = scale.getGripPosition (1);
+        s.drag (at, at.translated (20.0f, 0.0f));
+        check (band (1).q < 1.9f, "a grip widens its band (" + juce::String (band (1).q, 3) + ")");
+        check (near (band (0).q / 1.0f, band (1).q / 2.0f, 0.02f) && near (band (2).q / 3.0f, band (1).q / 2.0f, 0.02f),
+               "... and the others selected by the same ratio (" + juce::String (band (0).q, 3) + ", " + juce::String (band (2).q, 3) + ")");
+        st::pumpMessages (0.1);
+        p.undoManager.undo();
+        check (near (band (0).q, 1.0f, 0.01f) && near (band (1).q, 2.0f, 0.01f) && near (band (2).q, 3.0f, 0.01f), "... as one undo step");
+        s.wheel (scale.getGripPosition (1), 0.3f, {}, 3);
+        check (std::abs (band (1).q - 2.0f) > 0.1f && near (band (0).q, band (1).q / 2.0f, 0.02f), "the wheel on a grip, too");
+        setParam (p, ids::band (1, "q"), 7.0f);
+        check (band (0).q < 3.0f, "... but not what the host sets meanwhile");
+        frames (1.0);
+        setParam (p, ids::band (1, "freq"), 1000.0f);
+        const float f0 = band (0).freq;
+        const auto tape = scale.getMarkerPosition().translated (90.0f, 8.0f);
+        s.drag (tape, tape.translated (-60.0f, 0.0f));
+        check (band (1).freq > 1010.0f && juce::exactlyEqual (band (0).freq, f0), "the scale itself moves its own band's frequency only");
+        // typed and reset: the same number as shown, whatever the shape
+        p.setBandShape (2, Shape::lowShelf);
+        frames (0.5);
+        s.doubleClick (scale.getGripPosition (1));
+        auto* field = st::testing::openField (scale);
+        if (field != nullptr) { field->setText ("1.5", false); field->onReturnKey(); }
+        auto shown = [&] (int b) { return shownQ (band (b).shape, band (b).q); };
+        check (field != nullptr && near (shown (0), 1.5f, 0.01f) && near (shown (1), 1.5f, 0.01f) && near (shown (2), 1.5f, 0.01f), "a typed Q goes to all (" + juce::String (shown (2), 2) + ")");
+        st::pumpMessages (0.05);
+        frames (0.5);
+        s.click (scale.getGripPosition (1), MK (MK::commandModifier));
+        check (near (shown (0), 1.0f, 0.01f) && near (shown (1), 1.0f, 0.01f) && near (shown (2), 1.0f, 0.01f), "... and so does a reset (" + juce::String (shown (0), 2) + " " + juce::String (shown (1), 2) + " " + juce::String (shown (2), 2) + ")");
+    }
+
+    // ---- the window closes in the middle of a drag
+    struct Drag { const char* what; std::function<std::pair<juce::Component*, juce::Point<float>>()> from; };
+    auto display = [&] { return &editor().getDisplay(); };
+    auto inBox = [&] (const char* part)
+    {
+        auto& d = *display();
+        d.mouseMove (MouseSim { d, {} }.ev (d.dotPosition (1), {}));
+        const auto at = d.getReadoutPart (1, part).getCentre();
+        d.mouseMove (MouseSim { d, {} }.ev (at, {}));
+        return std::pair<juce::Component*, juce::Point<float>> { &d, at };
+    };
+    auto knob = [&] (const char* suffix)
+    {
+        for (auto* c : editor().getBandPanel()->getChildren())
+            if (auto* k = dynamic_cast<st::Knob*> (c); k != nullptr && k->getParameter().paramID == ids::band (1, suffix))
+                return std::pair<juce::Component*, juce::Point<float>> { k, k->getDialBounds().getCentre() };
+        return std::pair<juce::Component*, juce::Point<float>> {};
+    };
+    const std::array<Drag, 8> drags { Drag {
+        "a dot", [&] { return std::pair<juce::Component*, juce::Point<float>> { display(), display()->dotPosition (1) }; } }, {
+        "a range handle", [&] { return std::pair<juce::Component*, juce::Point<float>> { display(), display()->dotPosition (1).withY (display()->yForDb (band (1).gain + band (1).dynRange)) }; } }, {
+        "the trigger range", [&] { return std::pair<juce::Component*, juce::Point<float>> { display(), { display()->xForHz (band (1).trigLo), (float) (editor().getPanelY() + BandPanel::marginTop) - 12.0f } }; } }, {
+        "the small box's threshold", [&] { return inBox ("threshold"); } }, {
+        "the headphones", [&] { return inBox ("solo"); } }, {
+        "the Gain dial", [&] { return knob ("gain"); } }, {
+        "the threshold meter", [&] { auto& t = editor().getBandPanel()->getThresholdMeter(); return std::pair<juce::Component*, juce::Point<float>> { &t, t.getLocalBounds().toFloat().getCentre() }; } }, {
+        "a grip", [&] { auto& s = editor().getBandPanel()->getScale(); return std::pair<juce::Component*, juce::Point<float>> { &s, s.getGripPosition (1) }; } } };
+    for (const auto& drag : drags)
+        for (int how = 0; how < 3; ++how)        // the window closes, the band goes, all bands go
+        {
+            open();
+            gestures.open.clear();
+            const auto [c, at] = drag.from();
+            juce::Component::SafePointer<juce::Component> safe (c);
+            MouseSim m { *c, at };
+            c->mouseDown (m.ev (at, lb));
+            c->mouseDrag (m.ev (at.translated (6.0f, -6.0f), lb, 1, true));
+            const juce::String when = how == 0 ? "the window closes" : how == 1 ? "its band goes" : "all bands go";
+            check (! gestures.closed(), juce::String (drag.what) + ": a drag is a gesture");
+            if (how == 0) ed.reset();
+            else
+            {
+                if (how == 1) p.removeBand (1); else clearBands (p);
+                frames (0.1);
+                if (safe != nullptr) { safe->mouseDrag (m.ev (at.translated (12.0f, -12.0f), lb, 1, true)); frames (0.1); }
+                if (safe != nullptr) safe->mouseUp (m.ev (at.translated (12.0f, -12.0f), {}, 1, true));
+                frames (0.5);
+                st::pumpMessages (0.02);
+                check (! band (1).used, juce::String (drag.what) + ": a band that is gone stays away");
+            }
+            check (gestures.closed(), juce::String (drag.what) + ": when " + when + " in the middle of a drag, every gesture ends");
+            check (p.soloBand.load() == -1, juce::String (drag.what) + ": ... and nothing stays soloed when " + when);
+            p.soloBand = -1;
+        }
+
+    ed.reset();
+    p.removeListener (&gestures);
+    clearBands (p);
+    p.presets.loadPreset (0);
+    forget();
+}
+
 /** The island's tone section: its page, what opens it, its controls with one and several bands, the dot's mark and the small box. */
 static void testTonePage (StEqProcessor& p)
 {
@@ -3364,6 +3525,7 @@ static int runTests (const juce::StringArray& only)
     if (part ("cpu"))          testCpu (p);
     if (part ("interaction"))  testInteraction (p);
     if (part ("editing"))      testEditing (p);
+    if (part ("interrupted"))  testInterrupted (p);
     if (part ("tonepage"))     testTonePage (p);
     if (part ("window"))       testWindow();
     if (part ("island"))       testIsland (p);

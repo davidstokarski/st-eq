@@ -286,7 +286,7 @@ namespace
                 if (! v) return;
                 step ("Threshold");
                 group.begin (targets(), "dyn_thresh");
-                group.set (*v);
+                group.set (*v, band);
                 group.end();
             });
         }
@@ -597,7 +597,8 @@ BandPanel::BandPanel (StEqProcessor& p, int b, int selected, Section open) : pro
     const auto col = bandColour (band);
     const auto& t = st::Theme::get();
 
-    scale = std::make_unique<st::FrequencyScale> (P ("freq"), P ("q"), um);
+    scale = std::make_unique<GroupScale> (proc, band);
+    scale->getSelection = [this] { return getSelection ? getSelection() : juce::Array<int> { band }; };
     scale->setColour (col);
     scale->getShownQ = [this] (float q) { return shownQ (proc.getBand (band).shape, q); };
     scale->getDefaultQ = [this] { return storedQ (proc.getBand (band).shape, 1.0f); };

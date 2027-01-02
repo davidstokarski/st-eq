@@ -141,6 +141,7 @@ EqDisplay::EqDisplay (StEqProcessor& p, bool isCompact) : proc (p), compact (isC
 
 EqDisplay::~EqDisplay()
 {
+    letGo();               // (the window can close in the middle of a drag)
     if (compact) return;   // the instance's own editor owns its analyser feeds
     proc.preAnalyzer.setActive (false);
     proc.postAnalyzer.setActive (false);
@@ -520,6 +521,7 @@ bool EqDisplay::readParameters()
         primary = selection.isEmpty() ? -1 : selection.getLast();
         notifySelection();
     }
+    if (! holdsItsBands()) letGo();
     if (changed)
     {
         // Whoever noticed the change (frame, mouse handler, test), the curves and their cached layer are stale.
@@ -2351,9 +2353,31 @@ void EqDisplay::mouseDown (const juce::MouseEvent& e)
     if (rubberBase.isEmpty() && ! selection.isEmpty()) { selection.clearQuick(); primary = -1; notifySelection(); }
 }
 
+/** False once a band of the drag is gone: undone, removed by the host, another preset. */
+bool EqDisplay::holdsItsBands() const
+{
+    if (! group.allInUse()) return false;
+    if (drag == Drag::triggerLo || drag == Drag::triggerHi) return triggerBand >= 0 && bands[(size_t) triggerBand].used;
+    if (drag == Drag::value || drag == Drag::solo) return readoutBand >= 0;
+    return std::all_of (dragStarts.begin(), dragStarts.end(), [this] (const Start& s) { return bands[(size_t) s.band].used; });
+}
+
+/** Ends what the mouse is changing, for the host, too. */
+void EqDisplay::letGo()
+{
+    if (drag == Drag::solo) { proc.soloBand = -1; dropCurveLayer(); }
+    endGestures();
+    group.end();
+    dragStarts.clear();
+    pendingAltClick = -1;
+    valuePart = Part::none;
+    drag = Drag::none;
+}
+
 void EqDisplay::mouseDrag (const juce::MouseEvent& e)
 {
     mousePos = e.position;
+    readParameters();
     if (drag == Drag::value && readoutBand >= 0)
     {
         valueDrag.move (e);
@@ -2786,8 +2810,9 @@ void EqDisplay::showEntry (int b, int field)
     entry->setColour (juce::TextEditor::textColourId, t.text);
     entry->setColour (juce::TextEditor::outlineColourId, bandColour (b).withAlpha (0.7f));
     entry->setColour (juce::TextEditor::focusedOutlineColourId, bandColour (b));
-    entry->setText (field == 0 ? formatFrequency (p.freq) : field == 1 ? juce::String (p.gain, 1) : field == 2 ? juce::String (shownQ (p.shape, p.q), 2)
-                      : juce::String (field == 3 ? p.dynRange : BandGroup::thresholdNow (proc, b), 1), false);
+    entryText = field == 0 ? formatFrequency (p.freq) : field == 1 ? juce::String (p.gain, 1) : field == 2 ? juce::String (shownQ (p.shape, p.q), 2)
+              : juce::String (field == 3 ? p.dynRange : BandGroup::thresholdNow (proc, b), 1);
+    entry->setText (entryText, false);
     entry->selectAll();
     const auto c = dotPosition (b);
     entry->setBounds (juce::Rectangle<int> (96, 22).withCentre ({ juce::roundToInt (c.x), juce::roundToInt (c.y) - 52 }));
@@ -2811,8 +2836,10 @@ void EqDisplay::commitEntry (bool moveNext)
 
     // (a selected band's value goes to all of them; each keeps its frequency)
     const auto targets = [this, b] (const char* suffix) { return groupFor (b, suffix); };
-    newStep ("Type value");
-    if (field == 0)
+    const bool typed = text != entryText && bands[(size_t) b].used;      // only looked at, it changes nothing: the text is rounded, and the others have values of their own
+    if (typed) newStep ("Type value");
+    if (! typed) {}
+    else if (field == 0)
     {
         const float hz = parseFrequency (text);
         if (hz > 0.0f) proc.setBandValue (b, "freq", juce::jlimit (10.0f, 30000.0f, hz));

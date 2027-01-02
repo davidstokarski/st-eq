@@ -66,6 +66,11 @@ void BandGroup::begin (const juce::Array<int>& bands, const juce::String& s)
     hold (true);
 }
 
+bool BandGroup::allInUse() const noexcept
+{
+    return std::all_of (members.begin(), members.end(), [this] (const Member& m) { return proc.refs.bands[(size_t) m.band].used.getBool(); });
+}
+
 void BandGroup::moveBy (float step)
 {
     if (members.empty()) return;
@@ -82,11 +87,13 @@ void BandGroup::moveTo (float fromStart)
     for (auto& m : members) write (m, m.start + travelled);
 }
 
-void BandGroup::set (float n)
+void BandGroup::set (float n, int from)
 {
     if (std::exchange (wasAutomatic, false))
         for (auto& m : members) setAutomatic (proc, { m.band }, false);
-    for (auto& m : members) write (m, n);
+    const auto shape = [this] (int b) { return proc.getBand (b).shape; };
+    for (auto& m : members)
+        write (m, suffix == "q" ? m.param->convertTo0to1 (storedQ (shape (m.band), shownQ (shape (from), m.param->convertFrom0to1 (n)))) : n);
 }
 
 void BandGroup::end()
@@ -112,7 +119,7 @@ void BandGroup::turn (const juce::Array<int>& bands, const juce::String& s, floa
 
 //==============================================================================
 GroupKnob::GroupKnob (StEqProcessor& p, int b, const juce::String& suffix)
-    : st::Knob (p.bandParam (b, suffix), &p.undoManager, ""), proc (p), band (b), main (std::make_unique<Link> (*this, suffix))
+    : st::Knob (p.bandParam (b, suffix), &p.undoManager, ""), TakesOthers (p, b), main (std::make_unique<Link> (*this, suffix))
 {
     getResetValue = [this]
     {
@@ -125,8 +132,6 @@ GroupKnob::GroupKnob (StEqProcessor& p, int b, const juce::String& suffix)
         return param.convertFrom0to1 (param.getDefaultValue());
     };
 }
-
-GroupKnob::~GroupKnob() = default;
 
 void GroupKnob::setRing (const juce::String& suffix, const juce::String& label)
 {
@@ -148,37 +153,59 @@ void GroupKnob::mouseDoubleClick (const juce::MouseEvent& e)
 
 void GroupKnob::mouseDrag (const juce::MouseEvent& e)
 {
-    const juce::ScopedValueSetter<bool> p (pressed, true), m (moving, true);
+    const juce::ScopedValueSetter<bool> p (pressed, true), m (turning, true);
     st::Knob::mouseDrag (e);
 }
 
 void GroupKnob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
-    const juce::ScopedValueSetter<bool> p (pressed, true), m (moving, true);
+    const juce::ScopedValueSetter<bool> p (pressed, true), m (turning, true);
     st::Knob::mouseWheelMove (e, w);
 }
 
-GroupKnob::Link::Link (GroupKnob& k, const juce::String& s) : knob (k), suffix (s), param (k.proc.bandParam (k.band, s)), others (k.proc)
+GroupScale::GroupScale (StEqProcessor& p, int b)
+    : st::FrequencyScale (p.bandParam (b, "freq"), p.bandParam (b, "q"), &p.undoManager), TakesOthers (p, b), width (*this, "q") {}
+
+void GroupScale::mouseDown (const juce::MouseEvent& e)
+{
+    const juce::ScopedValueSetter<bool> p (pressed, true);
+    st::FrequencyScale::mouseDown (e);
+}
+
+void GroupScale::mouseDrag (const juce::MouseEvent& e)
+{
+    const juce::ScopedValueSetter<bool> p (pressed, true), m (turning, true);
+    st::FrequencyScale::mouseDrag (e);
+}
+
+void GroupScale::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+{
+    const juce::ScopedValueSetter<bool> p (pressed, true), m (turning, true);
+    st::FrequencyScale::mouseWheelMove (e, w);
+}
+
+//==============================================================================
+TakesOthers::Link::Link (TakesOthers& c, const juce::String& s) : control (c), suffix (s), param (c.proc.bandParam (c.band, s)), others (c.proc)
 {
     param.addListener (this);
 }
 
-void GroupKnob::Link::parameterGestureChanged (int, bool begins)
+void TakesOthers::Link::parameterGestureChanged (int, bool begins)
 {
-    if (! begins) { others.end(); knob.resetting = false; return; }
-    if (! knob.isInUse() || knob.getSelection == nullptr) return;
-    auto bands = BandGroup::membersOf (knob.proc, knob.getSelection(), knob.band, suffix);
-    bands.removeFirstMatchingValue (knob.band);
+    if (! begins) { others.end(); control.resetting = false; return; }
+    if (! (control.pressed || control.resetting || control.isTyping()) || control.getSelection == nullptr) return;
+    auto bands = BandGroup::membersOf (control.proc, control.getSelection(), control.band, suffix);
+    bands.removeFirstMatchingValue (control.band);
     start = param.getValue();
     if (! bands.isEmpty()) others.begin (bands, suffix);
 }
 
-void GroupKnob::Link::parameterValueChanged (int, float value)
+void TakesOthers::Link::parameterValueChanged (int, float value)
 {
     // (automation of this parameter can arrive on the audio thread during a drag)
-    if (! juce::MessageManager::existsAndIsCurrentThread() || ! others.isActive() || ! knob.isInUse()) return;
-    if (knob.moving) others.moveTo (value - start);
-    else others.set (value);
+    if (! juce::MessageManager::existsAndIsCurrentThread() || ! others.isActive() || ! (control.pressed || control.resetting || control.isTyping())) return;
+    if (control.turning) others.moveTo (value - start);
+    else others.set (value, control.band);
 }
 
 } // namespace steq

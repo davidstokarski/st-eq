@@ -309,6 +309,7 @@ private:
     // value entry
     std::unique_ptr<juce::TextEditor> entry, retiredEntry;
     int entryBand = -1, entryField = 0;
+    juce::String entryText;            // as it opened
 
     // --- 3D mode ---------------------------------------------------------------------------------------
     bool mode3d = false;
@@ -414,6 +415,8 @@ private:
     void beginBandDrag (const juce::MouseEvent&);
     void applyBandDrag (const juce::MouseEvent&);
     void endGestures();
+    bool holdsItsBands() const;
+    void letGo();
     void showBandMenu (int band);
     void showBackgroundMenu();
     void showEntry (int band, int field);
