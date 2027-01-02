@@ -5,8 +5,8 @@
 #   scripts/release.sh --no-upload
 #
 # Produces dist/ST-EQ-<version>-macOS.zip and dist/ST-EQ-macOS.zip (stable name used by the README download link), and the
-# installer under the same names with .pkg. Signing: st-shell's docs/RELEASING.md. An installer that Apple has not notarised
-# is never uploaded.
+# installer under the same names with .pkg. Signing: st-shell's docs/RELEASING.md. Nothing is uploaded unless Apple has
+# notarised the installer: the website's download button leads to it.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -56,7 +56,7 @@ SHELL_DIR="$(sed -n 's/^STShell_SOURCE_DIR:STATIC=//p' "$BUILD/CMakeCache.txt")"
 VERSIONED_PKG="$DIST/$SLUG-$VERSION-macOS.pkg"
 STABLE_PKG="$DIST/$SLUG-macOS.pkg"
 rm -f "$VERSIONED_PKG" "$STABLE_PKG"
-"$SHELL_DIR/scripts/macos-package.sh" "$STAGE" "$PRODUCT" "$VERSION" "$VERSIONED_PKG"
+"$SHELL_DIR/scripts/macos-package.sh" "$VERSIONED_PKG" "$PRODUCT $VERSION" "$STAGE"
 cp "$VERSIONED_PKG" "$STABLE_PKG"
 NOTARISED=0
 xcrun stapler validate -q "$VERSIONED_PKG" > /dev/null 2>&1 && NOTARISED=1
@@ -85,14 +85,14 @@ ls -lh "$VERSIONED" "$STABLE"
 
 if [[ $UPLOAD -eq 1 ]]; then
     TAG="v$VERSION"
-    FILES=("$VERSIONED" "$STABLE")
-    if [[ $NOTARISED -eq 1 ]]; then FILES+=("$VERSIONED_PKG" "$STABLE_PKG"); else echo "==> Without the installer: it is not notarised"; fi
+    [[ $NOTARISED -eq 1 ]] || { echo "not uploaded: the installer is not notarised, and the website links to it" >&2; exit 1; }
+    FILES=("$VERSIONED" "$STABLE" "$VERSIONED_PKG" "$STABLE_PKG")
     echo "==> Publishing GitHub release $TAG"
     if gh release view "$TAG" > /dev/null 2>&1; then
         gh release upload "$TAG" "${FILES[@]}" --clobber
     else
         gh release create "$TAG" "${FILES[@]}" --title "$PRODUCT $VERSION" \
-            --notes "Universal macOS build (Apple Silicon + Intel). Contains **$PRODUCT.vst3** and **$PRODUCT.component** — see INSTALL.txt inside the zip."
+            --notes "Universal macOS build (Apple Silicon + Intel). Open the **.pkg** to install; the zip holds **$PRODUCT.vst3** and **$PRODUCT.component** to copy by hand."
     fi
 fi
 echo "Done."

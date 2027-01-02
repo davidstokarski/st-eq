@@ -7,21 +7,13 @@ macOS (Apple Silicon + Intel), VST3 for Windows and Linux. Built on [st-shell](h
 
 ## Download
 
-**[⬇ Download ST EQ for macOS (VST3 + AU)](https://github.com/davidstokarski/st-eq/releases/latest/download/ST-EQ-macOS.zip)**
+**[⬇ Download ST EQ for macOS (VST3 + AU)](https://github.com/davidstokarski/st-eq/releases/latest/download/ST-EQ-macOS.pkg)**
 · **[⬇ Download ST EQ for Windows (VST3)](https://github.com/davidstokarski/st-eq/releases/latest/download/ST-EQ-Windows.zip)**
 · **[⬇ Download ST EQ for Linux (VST3)](https://github.com/davidstokarski/st-eq/releases/latest/download/ST-EQ-Linux.tar.gz)**
 — or pick a version on the [Releases page](https://github.com/davidstokarski/st-eq/releases).
 
-On macOS:
-
-1. Copy `ST EQ.vst3` to `~/Library/Audio/Plug-Ins/VST3/` and `ST EQ.component` to `~/Library/Audio/Plug-Ins/Components/`.
-   The same folders in `/Library`, for every user of the Mac, work too.
-2. The builds are ad-hoc signed (not notarised). If macOS blocks them, run once:
-   ```bash
-   sudo find /Library/Audio/Plug-Ins ~/Library/Audio/Plug-Ins -name "ST EQ.*" -exec xattr -dr com.apple.quarantine {} +
-   ```
-   It asks for your Mac password, which stays invisible while you type.
-3. Restart your DAW.
+On macOS, open the download and follow the installer: you choose VST3, Audio Unit or both. It is signed and notarised by
+Apple. Then restart your DAW.
 
 On Windows (64-bit, VST3), extract the zip and run `Install.cmd`, or copy `ST EQ.vst3` to
 `C:\Program Files\Common Files\VST3\`. The builds aren't code-signed yet: if Windows warns you, choose More info, then Run anyway.
