@@ -85,6 +85,8 @@ Plugin-specific notes:
   dials (`GroupKnob`), the grips of its scale (`GroupScale`: Q only), the switches of both sections (not the one that plays the
   trigger), the tone's flavour, the threshold meter, the range handle, the small box and the wheel use it. Thresholds start from
   where an automatic one is. Only the control in use takes the others along, so automation of one band stays there.
+- The wheel in the display keeps what its turn began on (`EqDisplay::turned`, asked from `st::WheelTurn::goesOn`): the dot or handle
+  moves away from under the pointer. Nothing in the island may move under it either. Test: `--only wheel`.
 - The display's small box (`readout...` in EqDisplay) keeps its own place: it holds still under the pointer, goes back
   beside its dot otherwise, and stays for a selected band. It is painted over the stored pictures: `repaint()` is enough.
 - A drag in the display ends by itself when one of its bands goes (undo, a preset, the host) or the window closes

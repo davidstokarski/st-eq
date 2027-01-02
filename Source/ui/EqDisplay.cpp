@@ -1605,6 +1605,11 @@ const char* EqDisplay::suffixOf (Part p) noexcept
     return p == Part::freq ? "freq" : p == Part::gain ? "gain" : p == Part::q ? "q" : p == Part::range ? "dyn_range" : "dyn_thresh";
 }
 
+EqDisplay::Edit EqDisplay::editOf (const juce::String& suffix)
+{
+    return suffix == "freq" ? Edit::frequency : suffix == "gain" ? Edit::gain : suffix == "q" ? Edit::q : Edit::dynamics;
+}
+
 juce::Rectangle<float> EqDisplay::getReadoutPart (int band, const juce::String& part) const
 {
     const auto r = readoutLayout (band);
@@ -2059,6 +2064,7 @@ void EqDisplay::splitSelected (bool midSide)
 //==============================================================================
 void EqDisplay::mouseMove (const juce::MouseEvent& e)
 {
+    if (wheel.isResting (e)) return;
     mousePos = e.position;
     mouseInside = plot.contains (e.position);
 
@@ -2384,7 +2390,7 @@ void EqDisplay::mouseDrag (const juce::MouseEvent& e)
         group.moveBy (valueDrag.getLastStep());
         const float pixels = std::abs (lastReportPos.y - e.position.y) * 2.0f * (e.mods.isShiftDown() ? st::feel::fine : 1.0f);
         lastReportPos = e.position;
-        reportEdit (readoutBand, valuePart == Part::freq ? Edit::frequency : valuePart == Part::gain ? Edit::gain : valuePart == Part::q ? Edit::q : Edit::dynamics, pixels);
+        reportEdit (readoutBand, editOf (suffixOf (valuePart)), pixels);
         readParameters();
         return;
     }
@@ -2595,27 +2601,37 @@ void EqDisplay::mouseDoubleClick (const juce::MouseEvent& e)
     if (nb >= 0) select (nb);
 }
 
+EqDisplay::Turned EqDisplay::turnedAt (juce::Point<float> at) const
+{
+    if (readoutBand >= 0 && readoutLayout (readoutBand).box.contains (at))
+    {
+        const auto part = partAt (at);
+        return { readoutBand, isValue (part) ? suffixOf (part) : "", {} };
+    }
+    if (const int b = bandAt (at); b >= 0) return { -1, {}, selection.contains (b) ? selection : juce::Array<int> { b } };
+    if (const int b = dynHandleAt (at); b >= 0) return { b, "dyn_range", {} };
+    if (const int b = depthHandleAt (at); b >= 0) return { b, "depth", {} };
+    return { -1, {}, compact ? juce::Array<int>() : selection };
+}
+
 void EqDisplay::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
     const float steps = st::feel::wheelSteps (e, w);
     const bool still = juce::exactlyEqual (steps, 0.0f);          // the fingers have left the trackpad
-    if (readoutBand >= 0 && readoutLayout (readoutBand).box.contains (e.position))
+    if (! wheel.goesOn (e)) turned = turnedAt (e.position);
+    if (const int b = turned.band; b >= 0)
     {
-        const auto part = partAt (e.position);
-        if (still || ! isValue (part)) return;
+        if (still || turned.suffix.isEmpty() || ! bands[(size_t) b].used) return;
         st::ValueEntry::closeAny();
-        const auto suffix = suffixOf (part);
-        const bool first = wheel.begins (&proc.bandParam (readoutBand, suffix));
+        const bool first = wheel.begins (&proc.bandParam (b, turned.suffix));
         if (first) newStep ("Wheel");
-        turnA.turn (groupFor (readoutBand, suffix), suffix, steps, first);
-        reportEdit (readoutBand, part == Part::freq ? Edit::frequency : part == Part::gain ? Edit::gain : part == Part::q ? Edit::q : Edit::dynamics, std::abs (steps) * 4.0f);
+        turnA.turn (groupFor (b, turned.suffix), turned.suffix, steps, first);
+        if (turned.suffix != "depth") reportEdit (b, editOf (turned.suffix), std::abs (steps) * 4.0f);
         readParameters();
         return;
     }
-    const int b = bandAt (e.position);
-    juce::Array<int> targets;
-    if (b >= 0 && ! selection.contains (b)) targets.add (b);
-    else if (b >= 0 || ! compact) targets = selection;
+    auto targets = turned.bands;
+    targets.removeIf ([this] (int b) { return ! bands[(size_t) b].used; });
     if (targets.isEmpty())
     {
         // nothing to adjust here: let the parent (e.g. the instance list) scroll

@@ -18,10 +18,11 @@ class ShapeButton : public juce::Component, public juce::SettableTooltipClient
 public:
     ShapeButton (StEqProcessor&, int band, juce::Colour tint = {});
     void paint (juce::Graphics&) override;
-    void mouseEnter (const juce::MouseEvent&) override { repaint(); }
-    void mouseExit (const juce::MouseEvent&) override { repaint(); }
+    void mouseEnter (const juce::MouseEvent&) override { pointedAt = true; repaint(); }
+    void mouseExit (const juce::MouseEvent&) override { pointedAt = false; repaint(); }
     void mouseDown (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    bool isPointedAt() const noexcept { return pointedAt; }
 
 private:
     StEqProcessor& proc;
@@ -29,6 +30,7 @@ private:
     juce::ParameterAttachment attachment;
     juce::Colour colour;
     int index = 0;
+    bool pointedAt = false;
     st::WheelTurn wheel;
     void setIndex (int);
 };

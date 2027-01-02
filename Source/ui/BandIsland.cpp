@@ -749,6 +749,8 @@ float BandPanel::sectionX() const noexcept { return juce::jmap (depthAmt.current
 void BandPanel::advance (double dt)
 {
     readState (false);
+    // a shape without a gain has no section; but the island gets narrower then, and the shape's tab would go from under the wheel
+    if (section != Section::none && ! st::dsp::eq::hasGain (lastParams.shape) && ! shape->isPointedAt()) setSection (Section::none);
 
     if (animating)
     {
@@ -814,7 +816,6 @@ void BandPanel::readState (bool force)
     if (const float f = p.followsDynamics() ? 1.0f : 0.0f; ! juce::exactlyEqual (followAmt.target, f)) { followAmt.setTarget (f); animating = true; }
 
     const bool canGain = st::dsp::eq::hasGain (p.shape);
-    if (! canGain) setSection (Section::none);
     gain->setEnabled (canGain);
     gain->setAlpha (canGain ? 1.0f : 0.4f);
     scale->setQEnabled (st::dsp::eq::hasQ (p.shape));

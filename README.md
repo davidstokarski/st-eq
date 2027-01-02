@@ -92,7 +92,7 @@ or copy `ST EQ.vst3` to `~/.vst3/`.
 | Q | drag the ends of the bracket on the island's scale, mouse wheel over a dot (cut filters: slope steps), Cmd-drag |
 | Frequency | drag the island's scale like a tape, or scroll on it (Shift = fine, and between notes); double-click to type |
 | Gain by wheel | Cmd + wheel over a dot; with Alt the range goes the other way |
-| Dynamic range | Alt + wheel, drag the range handle, or drag the ring around Gain |
+| Dynamic range | Alt + wheel, drag the range handle or scroll on it, or drag the ring around Gain |
 | Threshold | drag the meter in the dynamics section (also in the tone section while *Dynamic* is on) or scroll on it; double-click to type, Cmd-click = automatic |
 | Invert the gain | Shift-Cmd-click a dot (Shift-Ctrl on Windows and Linux); all selected bands if it is one of them |
 | Fine | hold Shift, for every drag and for the wheel |

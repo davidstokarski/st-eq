@@ -29,7 +29,7 @@ struct AnalyzerSettings
     rubber band, sketch stroke, spectrum-grab peaks and the output meter on the right edge.
 
     Interaction: double-click / drag the curve to create bands, drag dots (Shift fine,
-    Cmd = Q, Alt constrains), wheel = Q (cut slopes step), Alt+wheel = dynamic range, Cmd+wheel = gain,
+    Cmd = Q, Alt constrains), wheel = Q (cut slopes step), Alt+wheel = dynamic range, Cmd+wheel = gain, wheel over a handle = its value,
     Alt-click = bypass, Shift-Cmd-click = invert the gain, rubber-band and Cmd/Shift-click selection, right-click menus, Delete removes,
     Cmd-C / Cmd-V copy and paste, double-click a dot to type a frequency (Tab: gain, Q).
 
@@ -258,6 +258,7 @@ private:
     Part partAt (juce::Point<float>) const;
     static bool isValue (Part p) noexcept { return p >= Part::freq && p <= Part::threshold; }
     static const char* suffixOf (Part) noexcept;
+    static Edit editOf (const juce::String& suffix);
     int readoutBand = -1, readoutLast = -1;        // open, and the one still fading out
     juce::Point<float> readoutAt, readoutSoloAt;   // its top left corner, now and when a solo drag began
     bool readoutHeld = false, readoutNear = false; // the pointer is in it or on the way; ... or on its dot or range handle
@@ -273,6 +274,10 @@ private:
     st::ValueDrag valueDrag;
     BandGroup group { proc }, turnA { proc }, turnB { proc }, turnQ { proc };   // what a drag / the wheel moves
     st::WheelTurn wheel;
+    /** What the wheel turns: one value of a band and those selected with it (a line of the small box, a range or depth handle), or
+        the bands of a dot, whose value the modifiers pick. Looked up where a turn begins: most of it moves away as it is turned. */
+    struct Turned { int band = -1; juce::String suffix; juce::Array<int> bands; } turned;
+    Turned turnedAt (juce::Point<float>) const;
     void newStep (const juce::String& name);
     void resetValue (Part);
     juce::Array<int> groupFor (int band, const juce::String& suffix) const { return BandGroup::membersOf (proc, selection, band, suffix); }

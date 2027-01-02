@@ -5,6 +5,7 @@
 #include <st_shell/testing/st_gestures.h>
 #include <st_shell/testing/st_load.h>
 #include <st_shell/testing/st_test_app.h>
+#include <st_shell/testing/st_window.h>
 #if JUCE_MAC
  #include <AudioToolbox/AudioToolbox.h>
  #pragma clang diagnostic ignored "-Wnullable-to-nonnull-conversion"   // AudioToolbox C API in tests
@@ -2543,6 +2544,227 @@ static void testEditing (StEqProcessor& p)
     for (auto* key : { "selection", "primary", "dynExpanded", "range", "autoRange", "piano", "winW", "winH", "scale" }) p.uiState.removeProperty (key, nullptr);
 }
 
+/** The wheel as it comes from the system: JUCE reports the resting mouse again after every event, and what is turned moves away
+    from under it. All of a turn reaches what it began on. */
+static void testWheel (StEqProcessor& p)
+{
+    std::cout << "The wheel under a resting mouse\n";
+    using MK = juce::ModifierKeys;
+    constexpr int shift = MK::shiftModifier, command = MK::commandModifier, alt = MK::altModifier;
+    clearBands (p);
+    p.presets.loadPreset (0);
+    const juce::StringArray keys { "selection", "primary", "dynExpanded", "toneExpanded", "range", "autoRange", "winW", "winH", "scale", "view3d" };
+    for (auto& key : keys) p.uiState.removeProperty (key, nullptr);
+    setParam (p, ids::mode3d, 0.0f);
+    std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+    auto& e = *dynamic_cast<StEqEditor*> (ed.get());
+    auto& d = e.getDisplay();
+    st::testing::Window window (ed->getWidth(), ed->getHeight());
+    window.addAndMakeVisible (*ed);
+    auto frames = [&] (double seconds) { for (int i = 0; i < juce::roundToInt (seconds * 60.0); ++i) d.advanceFrame (1.0 / 60.0); };
+    auto near = [] (float a, float b, float by = 0.03f) { return std::abs (a - b) < by; };
+    auto band = [&p] (int b) { return p.getBand (b); };
+    auto norm = [&p] (int b, const char* suffix) { return p.bandParam (b, suffix).getValue(); };
+    juce::Point<float> rest;                                     // in the window
+    auto turn = [&] (int notches, int mods = 0, float dy = 0.25f) { st::testing::turnWheel (window, rest, notches, [&] { st::pumpMessages (0.003); d.advanceFrame (1.0 / 60.0); }, mods, dy); };
+    auto point = [&] (juce::Component& c, juce::Point<float> at)
+    {
+        rest = window.getLocalPoint (&c, at);
+        window.getPeer()->handleMouseEvent (juce::MouseInputSource::InputSourceType::mouse, rest, MK(), 0.0f, 0.0f, juce::Time::currentTimeMillis());
+        frames (0.3);
+    };
+
+    // three bells with dynamics and one more on top of where the first one's dot goes; the third is selected
+    auto reset = [&] (const juce::Array<int>& selected = { 2 }, bool island = true)
+    {
+        d.closeReadout();
+        clearBands (p);
+        for (auto [hz, gain] : { std::pair { 300.0f, -2.0f }, { 1000.0f, 0.0f }, { 5000.0f, 1.0f }, { 302.0f, 2.0f } })
+        {
+            const int b = p.addBand (Shape::bell, hz, gain, 1.0f);
+            p.setBandValue (b, "dyn_range", -6.0f);
+            p.setBandValue (b, "dyn_auto", 0.0f);
+            p.setBandValue (b, "dyn_thresh", -40.0f);
+        }
+        p.uiState.setProperty ("dynExpanded", island, nullptr);
+        d.syncFromParameters();
+        d.setSelection ({}, -1);
+        d.setSelection (selected, selected.getLast());
+        frames (1.0);
+        st::StateUndoManager::takeValuesOf (&p.undoManager);
+        p.undoManager.clearUndoHistory();
+    };
+    std::vector<float> before;
+    auto remember = [&] { before.clear(); for (auto* q : p.getParameters()) before.push_back (q->getValue()); };
+    /** Only these have changed since remember(). */
+    auto onlyChanged = [&] (const juce::StringArray& expected)
+    {
+        juce::StringArray got;
+        const auto& all = p.getParameters();
+        for (int i = 0; i < all.size(); ++i)
+            if (! juce::exactlyEqual (before[(size_t) i], all[i]->getValue())) got.add (dynamic_cast<juce::AudioProcessorParameterWithID*> (all[i])->paramID);
+        auto sorted = expected;
+        got.sort (false);
+        sorted.sort (false);
+        return got == sorted ? juce::String() : " (changed: " + got.joinIntoString (" ") + ")";
+    };
+    /** 60 notches over `at`, in one turn and one undo step, for these parameters and no other. */
+    auto stays = [&] (const juce::String& what, juce::Component& c, juce::Point<float> at, int mods, const juce::StringArray& ids, const std::function<bool()>& right, float dy = 0.25f)
+    {
+        remember();
+        point (c, at);
+        turn (60, mods, dy);
+        const auto others = onlyChanged (ids);
+        check (others.isEmpty(), what + ": 60 notches change nothing else" + others);
+        check (right(), what + ": all of them arrive (" + juce::String (p.param (ids[0]).getCurrentValueAsText()) + ")");
+        st::StateUndoManager::takeValuesOf (&p.undoManager);
+        int steps = 0;
+        while (p.undoManager.canUndo() && steps < 99) { p.undoManager.undo(); ++steps; }
+        check (steps == 1, what + ": one undo step, not " + juce::String (steps));
+    };
+
+    for (int range : { -1, 0, 3 })                               // the scale grows with the band, or stands still
+    {
+        auto with = [&] (const juce::String& s) { return s + (range < 0 ? juce::String() : ", " + juce::String ((int) EqDisplay::displayRanges[range]) + " dB"); };
+        if (range < 0) d.setAutoRange(); else d.setDisplayRange (range);
+        reset();
+        stays (with ("Cmd over the dot of a band that is not selected"), d, d.dotPosition (0), command, { "b1_gain" }, [&] { return near (band (0).gain, 10.0f); });
+        reset();
+        stays (with ("Shift and Cmd"), d, d.dotPosition (0), command | shift, { "b1_gain" }, [&] { return near (band (0).gain, 1.0f); });
+        reset();
+        stays (with ("Alt"), d, d.dotPosition (0), alt, { "b1_dyn_range" }, [&] { return near (band (0).dynRange, 6.0f); });
+        reset();
+        stays (with ("no modifier"), d, d.dotPosition (0), 0, { "b1_q" }, [&] { return near (norm (0, "q"), before[(size_t) p.bandParam (0, "q").getParameterIndex()] + 0.3f, 0.002f); });
+        reset();
+        stays (with ("both, downwards"), d, d.dotPosition (0), command | alt, { "b1_gain", "b1_dyn_range" }, [&] { return near (band (0).gain, -14.0f) && near (band (0).dynRange, 6.0f); }, -0.25f);
+        reset ({ 1, 2 });
+        stays (with ("Cmd over the dot of a selected band"), d, d.dotPosition (1), command, { "b2_gain", "b3_gain" }, [&] { return near (band (1).gain, 12.0f) && near (band (2).gain, 13.0f); });
+        reset();
+        stays (with ("a range handle"), d, d.dotPosition (0).withY (juce::jmax (d.dotPosition (0).y + 18.0f, d.yForDb (-8.0f))), 0, { "b1_dyn_range" }, [&] { return near (band (0).dynRange, 6.0f); });
+    }
+    d.setAutoRange();
+
+    // another handle takes the wheel at once
+    reset();
+    remember();
+    point (d, d.dotPosition (0));
+    turn (10, command);
+    rest = window.getLocalPoint (&d, d.dotPosition (1));
+    turn (10, command);
+    check (onlyChanged ({ "b1_gain", "b2_gain" }).isEmpty() && near (band (0).gain, 0.0f) && near (band (1).gain, 2.0f), "on another dot it turns that one from the first notch on: " + juce::String (band (0).gain) + ", " + juce::String (band (1).gain));
+    remember();
+    rest = window.getLocalPoint (&d, juce::Point<float> (d.xForHz (12000.0f), d.yForDb (4.0f)));
+    turn (3, command);
+    check (onlyChanged ({ "b3_gain" }).isEmpty() && near (band (2).gain, 1.6f), "beside them all it turns what is selected" + onlyChanged ({ "b3_gain" }));
+
+    // a cut: a notch is a slope, with Shift it is Q
+    reset();
+    const int cut = p.addBand (Shape::lowCut, 60.0f, 0.0f, 0.7071f, 1);
+    d.syncFromParameters();
+    frames (0.5);
+    st::StateUndoManager::takeValuesOf (&p.undoManager);
+    p.undoManager.clearUndoHistory();
+    stays ("Shift over the dot of a cut", d, d.dotPosition (cut), shift, { "b5_q" }, [&] { return norm (cut, "q") > before[(size_t) p.bandParam (cut, "q").getParameterIndex()] + 0.07f; });
+
+    // the small box: every line of it, also where the value ends the line itself (a range of 0)
+    for (auto [part, suffix, expected] : { std::tuple { "gain", "gain", 12.0f }, { "range", "dyn_range", 6.0f }, { "threshold", "dyn_thresh", -28.0f }, { "q", "q", 0.0f }, { "freq", "freq", 0.0f } })
+        for (int mods : { 0, shift, command, alt })
+        {
+            reset ({ 1 });
+            point (d, d.dotPosition (1));
+            auto& q = p.bandParam (1, suffix);
+            const float from = q.getValue(), goal = expected == 0.0f ? from + 60.0f * 0.005f : q.convertTo0to1 (expected);
+            const float all = mods == shift ? from + 0.25f * (goal - from) : goal;
+            stays (juce::String ("the small box's ") + part + (mods == shift ? " with Shift" : mods == command ? " with Cmd" : mods == alt ? " with Alt" : ""), d, d.getReadoutPart (1, part).getCentre(), mods,
+                   { ids::band (1, suffix) }, [&] { return near (q.getValue(), all, 0.004f); });
+        }
+
+    // the island: its scale, its dials and rings, the meter
+    auto child = [&] (const juce::String& suffix) -> st::Knob&
+    {
+        for (auto* c : e.getBandPanel()->getChildren())
+            if (auto* k = dynamic_cast<st::Knob*> (c); k != nullptr && k->getParameter().paramID.endsWith ("_" + suffix)) return *k;
+        jassertfalse;
+        return *dynamic_cast<st::Knob*> (e.getBandPanel()->getChildComponent (0));
+    };
+    for (int side : { -1, 1 })
+    {
+        reset ({ 1 });
+        auto& scale = e.getBandPanel()->getScale();
+        stays (side < 0 ? "the left grip of Q" : "the right one", scale, scale.getGripPosition (side), 0, { "b2_q" }, [&] { return band (1).q > 30.0f; });
+    }
+    reset ({ 1 });
+    {
+        auto& scale = e.getBandPanel()->getScale();
+        stays ("the ruler", scale, scale.getMarkerPosition().translated (0.0f, 12.0f), 0, { "b2_freq" }, [&] { return band (1).freq > 2000.0f; });
+    }
+    reset ({ 1 });
+    {
+        const auto r = child ("gain").getDialBounds();
+        stays ("the Gain dial", child ("gain"), r.getCentre(), 0, { "b2_gain" }, [&] { return near (band (1).gain, 12.0f); });
+        reset ({ 1 });
+        stays ("its ring", child ("gain"), r.getCentre().translated (0.0f, -r.getHeight() * 0.5f + 5.0f), 0, { "b2_dyn_range" }, [&] { return near (band (1).dynRange, 6.0f); });
+        reset ({ 1 });
+        auto& meter = e.getBandPanel()->getThresholdMeter();
+        stays ("the threshold's meter", meter, meter.getLocalBounds().toFloat().getCentre(), 0, { "b2_dyn_thresh" }, [&] { return near (band (1).dynThresh, -28.0f); });
+    }
+    // the shape: on its way down the list it passes shapes without a gain, for which the island closes its section and gets narrower
+    for (float deep : { 0.0f, 1.0f })
+    {
+        setParam (p, ids::mode3d, deep);
+        reset ({ 1 });
+        auto* panel = e.getBandPanel();
+        ShapeButton* tab = nullptr;
+        for (auto* c : panel->getChildren()) if (auto* s = dynamic_cast<ShapeButton*> (c)) tab = s;
+        if (tab == nullptr) { check (false, "the island has a shape tab"); continue; }
+        remember();
+        point (*tab, tab->getLocalBounds().toFloat().getCentre());
+        for (int i = 0; i < 9; ++i) { turn (1, 0, -0.25f); frames (0.3); }
+        const auto others = onlyChanged ({ "b2_shape", "b2_q" });      // (its Q is the same number, which other shapes store differently)
+        check (band (1).shape == Shape::allPass && others.isEmpty(), "the shape's tab: nine notches are nine entries: " + shapeNames[(int) band (1).shape] + others);
+        point (d, { 20.0f, 300.0f });
+        frames (1.0);
+        check (panel->getSection() == BandPanel::Section::none, "... and the section closes once the pointer has left it");
+    }
+
+    // the 3D and the Top view: dots and the handles of the depth
+    setParam (p, ids::mode3d, 1.0f);
+    for (auto view : { EqDisplay::View::threeD, EqDisplay::View::top })
+    {
+        const juce::String name = view == EqDisplay::View::top ? "Top view: " : "3D view: ";
+        reset ({ 2 }, false);
+        d.setView (view);
+        frames (1.0);
+        stays (name + "Cmd over a dot", d, d.dotPosition (0), command, { "b1_gain" }, [&] { return near (band (0).gain, 10.0f); });
+        if (view == EqDisplay::View::top) continue;
+        reset ({ 2 }, false);
+        stays (name + "a depth handle", d, d.depthHandle (1), 0, { "b2_depth" }, [&] { return near (band (1).depth, 30.0f, 0.2f); });
+    }
+    d.setView (EqDisplay::View::front);
+    setParam (p, ids::mode3d, 0.0f);
+
+    // the strip in the multiview
+    reset();
+    {
+        EqDisplay strip (p, true);
+        strip.setBounds (0, 0, 680, 148);
+        st::testing::Window small (680, 148);
+        small.addAndMakeVisible (strip);
+        strip.syncFromParameters();
+        for (int i = 0; i < 60; ++i) strip.advanceFrame (1.0 / 60.0);
+        remember();
+        st::testing::turnWheel (strip, strip.dotPosition (0), 60, [&] { st::pumpMessages (0.003); strip.advanceFrame (1.0 / 60.0); }, command);
+        const auto others = onlyChanged ({ "b1_gain" });
+        check (others.isEmpty() && near (band (0).gain, 10.0f), "the strip: 60 notches with Cmd over a dot: " + juce::String (band (0).gain) + others);
+        small.removeChildComponent (&strip);
+    }
+
+    ed.reset();
+    clearBands (p);
+    p.presets.loadPreset (0);
+    for (auto& key : keys) p.uiState.removeProperty (key, nullptr);
+}
+
 /** A drag whose band goes, or whose window closes, in the middle of it; text fields that are only looked at; the Q of several bands. */
 static void testInterrupted (StEqProcessor& p)
 {
@@ -3578,6 +3800,7 @@ static int runTests (const juce::StringArray& only)
     if (part ("cpu"))          testCpu (p);
     if (part ("interaction"))  testInteraction (p);
     if (part ("editing"))      testEditing (p);
+    if (part ("wheel"))        testWheel (p);
     if (part ("interrupted"))  testInterrupted (p);
     if (part ("tonepage"))     testTonePage (p);
     if (part ("window"))       testWindow();
