@@ -408,7 +408,7 @@ static void testToneLevel()
                 for (double at = 0.2; at < 2.9; at += 0.1) later = std::max (later, std::abs (raised (at)));
                 const auto what = name (s) + " at " + num (drive, 0) + " %, " + (by < 0.0 ? "" : "+") + num (by, 0) + " dB";
                 check (later < 0.4, what + ": right after 0.2 s and ever after (" + num (later, 2) + " dB)");
-                if (juce::exactlyEqual (by, -20.0) && drive < 50.0f) check (raised (0.1) < 2.0, what + ": nearly so after 0.1 s (" + num (raised (0.1), 2) + " dB)");
+                if (by < 0.0) check (raised (0.1) < (by < -30.0 ? 5.0 : 1.0), what + ": nearly so after 0.1 s (" + num (raised (0.1), 2) + " dB)");
                 if (by > 0.0) check (std::abs (raised (0.05)) < 1.5, what + ": louder, it is there at once (" + num (raised (0.05), 2) + " dB)");
             }
     // a steady bass note: the gain stands still, so that its harmonics are those of the curve with one gain for all of it

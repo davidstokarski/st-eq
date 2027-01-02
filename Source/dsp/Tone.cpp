@@ -312,8 +312,14 @@ void ToneStage::matchLevels (LevelMatch& match, float* const* driven, const floa
                 match.longOut[c] += matchLong * (match.sumMade[c] * share / (match.trim * match.trim) - match.longOut[c]);
                 match.longMean[c] += matchLong * (match.sumMadeMean[c] * share / match.trim - match.longMean[c]);
             }
-            if (match.in[0] > 2.0f * match.in[2] || match.in[0] < 0.5f * match.in[2])     // (a low note's own waves come to less)
+            const bool quieter = match.in[0] < 0.5f * match.in[2];
+            if (quieter || match.in[0] > 2.0f * match.in[2])       // (a low note's own waves come to less)
+            {
+                if (quieter)                                       // a loud part's mean would be more than all of a quiet one
+                    for (size_t c = 0; c < 2; ++c)
+                        for (auto& m : match.mean[c]) m *= std::sqrt (juce::jmin (1.0f, match.out[c][0] / (match.out[c][2] + 1.0e-20f)));
                 for (auto* r : { &match.in, &match.out[0], &match.out[1] }) r->fill ((*r)[0]);
+            }
         }
         float out = 0.0f, longOut = 0.0f;
         for (size_t c = 0; c < 2; ++c)
