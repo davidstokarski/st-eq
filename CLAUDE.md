@@ -66,8 +66,17 @@ Plugin-specific notes:
   (3D mode only) are `Knob::Look::glass`; only the range marker is white. The dynamics button opens the dynamics
   section in place and never changes the sound; the headphones latch the band's solo until clicked again, the island
   closes or the window does. Island colours are `ink` in BandIsland.cpp, not the warm theme text.
+- The window has a free size (`StEqEditor::windowSize`, the shell's `FreeSize`): the island and the popovers keep theirs,
+  `EqDisplay::resized` ends the EQ range above the island. Place things from `getContent()`, not from `designWidth` /
+  `designHeight`: those are the released window, which sessions without a saved size still open with.
+- Several selected bands: `BandGroup` moves one value of all of them by the same way, each limited on its own; the island's
+  dials (`GroupKnob`), the threshold meter, the range handle, the small box and the wheel use it. Thresholds start from
+  where an automatic one is. Only the control in use takes the others along, so automation of one band stays there.
+- The display's small box (`readout...` in EqDisplay) keeps its own place: it holds still under the pointer, goes back
+  beside its dot otherwise, and stays for a selected band. It is painted over the stored pictures: `repaint()` is enough.
+- EQ scale: `rangeGoal()` is what has to fit. A chosen range is the least that is shown; the grown value is never saved.
 - Frequency scale: range and Q at rest and while Q, gain or dynamics change; fine for small moves; spectrum while
-  sweeping; notes as a toggle (uiState `piano`, shared with the display's keyboard). The display reports its own drags
+  sweeping; notes as a toggle (uiState `piano`; the display's button switches the same, and new bands snap too). The display reports its own drags
   and scrolls through `onBandEdited`. Settings menu > Frequency Scale pins a view (`eqScaleView`), switches settling
   onto peaks (`eqScaleSettle`) and picks which way dragging the ruler and scrolling on it move the frequency
   (`eqScaleReversed`; standard: drag left / scroll up = higher); all are per-user settings, not part of the session
@@ -83,10 +92,10 @@ Plugin-specific notes:
   work. Everything else is kept as pictures (`paintGridLayer`, `paintCurveLayer`: bands, total curve, handles, dots; the frost keeps
   what is under and over the spectrum). Anything new drawn there must drop its picture when it changes (`dropCurveLayer`,
   `gridDirty`) and gets a line in `testStoredPictures`. With silence nothing is drawn. The 3D views move ~30 times a second.
-- Processor time as a DAW shows it: `StEqPluginTests --load` (parts: `--only closed,open,bands,selected,views`; `--playing`).
+- Processor time as a DAW shows it: `StEqPluginTests --load` (parts: `--only closed,open,bands,selected,views`; `--playing`, `--size 1200x730`).
 - Verify: `StEqPluginTests` (responses per mode vs analog, latency, dynamics, stress, state, CPU, UI paint cost; parts by name to run
   side by side: `--only pictures,interaction`, names in `runTests`),
-  `StEqPluginTests --snapshot <dir>` (look at the PNGs), `auval -v aufx Steq StAu`.
+  `StEqPluginTests --snapshot <dir>` (`--only <part of a name>`; look at the PNGs), `auval -v aufx Steq StAu`.
   Tests keep `StEqProcessor`s on the heap: a few on the stack overflow the 1 MB of a Windows program (try it here: `ulimit -s 1024`).
 - Website videos: `StEqPluginTests --video <dir> [scene ...]` (`tests/VideoRender.cpp`, on the shell's
   `st_shell/testing/st_video.h`) renders the use-case clips (needs ffmpeg): a synthesized mix plays through the

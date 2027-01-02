@@ -58,18 +58,24 @@ or copy `ST EQ.vst3` to `~/.vst3/`.
   all editable from here; the row under the mouse grows; zoom, search, pinning, a track list that shows what's in
   view; EQ modules of tracks that collide with this one glow red
 - **Collisions**: where this track and the others are loud at the same frequencies the analyser turns red
-- **Parameter display**: hover a dot for live values (drag, wheel or double-click them) and quick buttons — shape,
-  bypass, delete, and headphones: click and hold to solo the band, drag while listening to move it
+- **Parameter display**: hover a dot for live values (drag, wheel or double-click them; a dynamic band has its range and
+  threshold there, too) and quick buttons — shape, bypass, delete, and headphones: click and hold to solo the band, drag
+  while listening to move it. A selected band's display stays open until you press elsewhere
+- **Several bands at once**: gain, Q, range, threshold, attack and release of all selected bands move together, whichever
+  way you change them (island, parameter display, range handle, wheel); each keeps its distance to the others
 - **EQ Sketch**: draw the curve you want; bands appear while you draw
 - **EQ Match**: learn a reference (side chain, or another ST EQ instance) and match your track to it, with detail,
   amount and band count
 - **Analyzer**: pre, post and side chain, range, resolution, speed, tilt, Freeze (builds a maximum), collisions;
-  **Spectrum Grab** (hover the spectrum, grab a peak); 88-key piano display with note snapping
+  **Spectrum Grab** (hover the spectrum, grab a peak); note snapping for new and dragged bands
 - Character modes (Clean / Subtle / Warm), global bypass (latency compensated), output panel (gain with pan ring,
   left/right or mid/side pan, Gain Scale, Auto Gain, polarity), output meter; channel curves in colour
   (left white, right red, mid green, side blue)
-- Automatic EQ scale: fits your bands (3–30 dB), grows while you drag a node past the edge and shrinks back when
-  there's room (or pick a fixed 3 / 6 / 12 / 30 dB); presets, A/B, undo / redo, copy / paste bands, resizable UI, native menus
+- Automatic EQ scale: fits your bands, from 6 dB up, grows while you drag a node past the edge and shrinks back when
+  there's room; or pick 3 / 6 / 12 / 30 dB, which grow as well when a band would leave the view
+- Free window size: dragging the window gives the display more room while the band island keeps its size; Settings >
+  Interface Size scales everything
+- Presets, A/B, undo / redo, copy / paste bands, native menus
 
 ## Mouse and keys
 
@@ -79,7 +85,11 @@ or copy `ST EQ.vst3` to `~/.vst3/`.
 | Move / gain | drag a dot (Shift = fine, Alt = lock axis); multiple selected bands move together |
 | Q | drag the ends of the bracket on the island's scale, mouse wheel over a dot (cut filters: slope steps), Cmd-drag |
 | Frequency | drag the island's scale like a tape, or scroll on it (Shift = fine, and between notes); double-click to type |
+| Gain by wheel | Cmd + wheel over a dot; with Alt the range goes the other way |
 | Dynamic range | Alt + wheel, drag the range handle, or drag the ring around Gain |
+| Threshold | drag the meter in the dynamics section or scroll on it; double-click to type, Cmd-click = automatic |
+| Invert the gain | Shift-Cmd-click a dot (Shift-Ctrl on Windows and Linux); all selected bands if it is one of them |
+| Fine | hold Shift, for every drag and for the wheel |
 | Select | click, Cmd-click to add, Shift-click for a range, drag a rectangle; Cmd-A all |
 | Bypass / shape / slope | Alt-click / Cmd-Alt-click / Alt-Shift-click a dot |
 | Type a value | double-click a dot or a knob (Hz, `2k`, notes like `A4`, `C#2+13`; gains also `2x`, `50%`; Tab for gain and Q) |
