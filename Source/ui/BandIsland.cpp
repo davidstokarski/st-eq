@@ -168,6 +168,15 @@ namespace
         return (digits.containsAnyOf ("123456789") ? (db < 0.0f ? juce::String::fromUTF8 ("\xe2\x88\x92") : juce::String ("+")) : juce::String()) + digits;
     }
 
+    /** Entries of a list the wheel moves on by. A turn of it is one undo step, begun here. */
+    int turnList (st::WheelTurn& wheel, const void* what, juce::UndoManager& undo, const juce::String& name, const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+    {
+        const float steps = st::feel::wheelSteps (e, w);
+        if (juce::exactlyEqual (steps, 0.0f)) return 0;
+        if (wheel.begins (what)) { st::StateUndoManager::takeValuesOf (&undo); undo.beginNewTransaction (name); }
+        return wheel.entries (what, steps);
+    }
+
     //==========================================================================
     /** A control of this band that takes those selected with it along (BandGroup::membersOf says which). */
     struct GroupControl : juce::Component, juce::SettableTooltipClient
@@ -325,27 +334,22 @@ namespace
         st::WheelTurn wheel;
         SlopeBox (StEqProcessor& p, int b) : st::Dropdown (p.bandParam (b, "slope"), &p.undoManager), proc (p), band (b) {}
 
-        void pick (int slope)
-        {
-            proc.undoManager.beginNewTransaction ("Slope");
-            proc.setBandSlope (band, slope);
-        }
         void mouseDown (const juce::MouseEvent& e) override
         {
             const auto p = proc.getBand (band);
             if (p.shape != Shape::bell || e.mods.isPopupMenu()) { st::Dropdown::mouseDown (e); return; }
             juce::PopupMenu m;
             for (int i : slopesFor (p.shape)) m.addItem (i + 1, slopeNames[i], true, i == p.slope);
-            st::showMenu (m, this, [safe = juce::Component::SafePointer<SlopeBox> (this)] (int r) { if (safe != nullptr && r > 0) safe->pick (r - 1); });
+            st::showMenu (m, this, [safe = juce::Component::SafePointer<SlopeBox> (this)] (int r) { if (safe == nullptr || r <= 0) return; safe->proc.undoManager.beginNewTransaction ("Slope"); safe->proc.setBandSlope (safe->band, r - 1); });
         }
         void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
         {
             const auto p = proc.getBand (band);
             if (p.shape != Shape::bell) { st::Dropdown::mouseWheelMove (e, w); return; }
-            const int step = wheel.entries (this, st::feel::wheelSteps (e, w));
+            const int step = turnList (wheel, this, proc.undoManager, "Slope", e, w);
             const auto& all = slopesFor (p.shape);
             const int n = (int) all.size(), at = (int) (std::find (all.begin(), all.end(), p.slope) - all.begin()), to = juce::jlimit (0, n - 1, at - step);
-            if (to != at) pick (all[(size_t) to]);
+            if (to != at) proc.setBandSlope (band, all[(size_t) to]);
         }
         void paint (juce::Graphics& g) override
         {
@@ -402,9 +406,8 @@ namespace
             setMouseCursor (juce::MouseCursor::PointingHandCursor);
         }
         int index() const { return (int) proc.getBand (band).tone.saturation; }
-        void pick (int i)
+        void set (int i)
         {
-            step ("Saturation");
             for (int b : targets()) proc.setBandValue (b, suffix, (float) i);
             repaint();
         }
@@ -429,11 +432,11 @@ namespace
                 m.addItem (i + 1, saturationNames[i], true, i == index());
                 if (i == 0) m.addSeparator();
             }
-            st::showMenu (m, this, [safe = juce::Component::SafePointer<FlavourButton> (this)] (int r) { if (safe != nullptr && r > 0) safe->pick (r - 1); });
+            st::showMenu (m, this, [safe = juce::Component::SafePointer<FlavourButton> (this)] (int r) { if (safe != nullptr && r > 0) { safe->step ("Saturation"); safe->set (r - 1); } });
         }
         void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
         {
-            if (const int to = juce::jlimit (0, saturationNames.size() - 1, index() - wheel.entries (this, st::feel::wheelSteps (e, w))); to != index()) pick (to);
+            if (const int to = juce::jlimit (0, saturationNames.size() - 1, index() - turnList (wheel, this, proc.undoManager, "Saturation", e, w)); to != index()) set (to);
         }
     };
 
@@ -509,7 +512,6 @@ ShapeButton::ShapeButton (StEqProcessor& p, int b, juce::Colour c)
 
 void ShapeButton::setIndex (int i)
 {
-    proc.undoManager.beginNewTransaction ("Shape");
     proc.setBandShape (band, (Shape) juce::jlimit (0, shapeNames.size() - 1, i));
 }
 
@@ -530,12 +532,12 @@ void ShapeButton::paint (juce::Graphics& g)
 void ShapeButton::mouseDown (const juce::MouseEvent& e)
 {
     if (e.mods.isPopupMenu()) return;
-    st::showMenu (makeShapeMenu (index), this, [safe = juce::Component::SafePointer<ShapeButton> (this)] (int r) { if (safe != nullptr && r > 0) safe->setIndex (r - 1); });
+    st::showMenu (makeShapeMenu (index), this, [safe = juce::Component::SafePointer<ShapeButton> (this)] (int r) { if (safe == nullptr || r <= 0) return; safe->proc.undoManager.beginNewTransaction ("Shape"); safe->setIndex (r - 1); });
 }
 
 void ShapeButton::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
-    if (const int to = juce::jlimit (0, shapeNames.size() - 1, index - wheel.entries (this, st::feel::wheelSteps (e, w))); to != index) setIndex (to);
+    if (const int to = juce::jlimit (0, shapeNames.size() - 1, index - turnList (wheel, this, proc.undoManager, "Shape", e, w)); to != index) setIndex (to);
 }
 
 //==============================================================================

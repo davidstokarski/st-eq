@@ -2809,8 +2809,9 @@ static void testTonePage (StEqProcessor& p)
         frames (0.2);
         check (tone (1).saturation == Saturation::tube && tone (0).saturation == Saturation::tube && ! tone (cut).saturates(), "two notches: Tube, for all selected");
         check (knob ("sat_drive").isEnabled(), "... and the drive is there");
-        while (p.undoManager.canUndo()) p.undoManager.undo();
-        check (! tone (0).saturates() && ! tone (1).saturates(), "... undone");
+        st::pumpMessages (0.12);
+        p.undoManager.undo();
+        check (! tone (0).saturates() && ! tone (1).saturates() && ! p.undoManager.canUndo(), "... undone as one step");
         while (p.undoManager.canRedo()) p.undoManager.redo();
         p.setBandValue (2, "sat", 0.0f);
         frames (0.2);
