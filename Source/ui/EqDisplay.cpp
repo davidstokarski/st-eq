@@ -517,6 +517,7 @@ bool EqDisplay::readParameters()
         if (! bands[(size_t) selection[i]].used) { selection.remove (i); changed = true; }
     if (readoutLast >= 0 && ! bands[(size_t) readoutLast].used)
     {
+        if (drag == Drag::value || drag == Drag::solo) letGo();      // (not on with the selected band's)
         leaveReadout();
         if (! bands[(size_t) readoutLast].used) readoutLast = -1;
     }
@@ -2208,6 +2209,8 @@ void EqDisplay::mouseDown (const juce::MouseEvent& e)
 {
     grabKeyboardFocus();
     if (entry != nullptr) commitEntry (false);
+    st::ValueEntry::closeAny();
+    st::StateUndoManager::takeValuesOf (&proc.undoManager);      // (what was typed is a step of its own)
     readoutAsked = -1;
     if (e.getNumberOfClicks() < 2) justReset = false; else if (justReset) return;
     dragStart = lastReportPos = e.position;
@@ -2330,6 +2333,7 @@ void EqDisplay::mouseDown (const juce::MouseEvent& e)
         if (! selection.contains (dh)) select (dh);
         else { primary = dh; notifySelection(); }
         drag = Drag::dynRange;
+        dragLead = dh;
         lastDragY = e.position.y;
         newStep ("Dynamic range");
         group.begin (groupFor (dh, "dyn_range"), "dyn_range");
@@ -2547,12 +2551,12 @@ void EqDisplay::mouseDrag (const juce::MouseEvent& e)
 
         case Drag::dynRange:
         {
-            const float y = dragStart.y + trail.move (e).y, half = bands[(size_t) primary].shape == Shape::tiltShelf ? 0.5f : 1.0f;
+            const float y = dragStart.y + trail.move (e).y, half = bands[(size_t) dragLead].shape == Shape::tiltShelf ? 0.5f : 1.0f;
             const float scale = (std::abs (gainScale) > 0.01f ? gainScale : 1.0f) * half;
-            const auto& range = proc.bandParam (primary, "dyn_range").getNormalisableRange();
+            const auto& range = proc.bandParam (dragLead, "dyn_range").getNormalisableRange();
             group.moveBy ((lastDragY - y) * displayRange / (eqArea.getHeight() * 0.5f) / scale / (range.end - range.start));
             lastDragY = y;
-            reportEdit (primary, Edit::dynamics, 0.0f);
+            reportEdit (dragLead, Edit::dynamics, 0.0f);
             readParameters();
             advanceReadout (0.0);
             break;
@@ -2699,7 +2703,7 @@ void EqDisplay::mouseDoubleClick (const juce::MouseEvent& e)
     const int b = bandAt (e.position);
     if (b >= 0)
     {
-        showEntry (b, 0);
+        if (! e.mods.isAltDown()) showEntry (b, 0);      // (bypassed and back)
         return;
     }
     if (const auto h = handleAt (e.position); h.band >= 0) { typeHandle (h, e.position); return; }
@@ -2948,8 +2952,10 @@ void EqDisplay::showEntry (int b, int field)
               : juce::String (field == 3 ? p.dynRange : BandGroup::thresholdNow (proc, b), 1);
     entry->setText (entryText, false);
     entry->selectAll();
-    const auto c = dotPosition (b);
-    entry->setBounds (juce::Rectangle<int> (96, 22).withCentre ({ juce::roundToInt (c.x), juce::roundToInt (c.y) - 52 }));
+    // above the dot, or below it where the header would cover it
+    const auto c = dotPosition (b).roundToInt();
+    const auto space = plot.toNearestInt().getIntersection (getLocalBounds());
+    entry->setBounds (juce::Rectangle<int> (96, 22).withCentre ({ c.x, c.y - 63 < space.getY() ? c.y + 52 : c.y - 52 }).constrainedWithin (space));
     entry->onReturnKey = [this] { commitEntry (false); };
     entry->onEscapeKey = [this] { juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<EqDisplay> (this)] { if (safe != nullptr) safe->entry.reset(); }); };
     entry->onFocusLost = [this] { commitEntry (false); };

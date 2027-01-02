@@ -2832,6 +2832,27 @@ static void testEditing (StEqProcessor& p)
         check (found == 4, "... and the analyser's");
     }
 
+    // ---- typing at the edges: the field can be seen, wherever the dot is; Alt-clicks in a row only bypass
+    for (auto [hz, gain] : { std::pair { 11.0f, 0.0f }, { 29000.0f, 5.0f }, { 1000.0f, 30.0f }, { 25.0f, 30.0f }, { 1000.0f, -30.0f }, { 1000.0f, 3.0f } })
+    {
+        reset ({});
+        clearBands (p);
+        p.addBand (Shape::bell, hz, gain, 1.0f);
+        d.syncFromParameters();
+        frames (2.0);
+        const auto at = d.dotPosition (0);
+        const juce::String where = juce::String (hz) + " Hz, " + juce::String (gain) + " dB";
+        m.click (at, alt);
+        d.syncFromParameters();
+        m.doubleClick (at, alt);
+        check (st::testing::openField (d) == nullptr && ! band (0).bypass, "two Alt-clicks in a row, " + where + ": bypassed and back, no field");
+        m.doubleClick (at);
+        auto* field = st::testing::openField (d);
+        check (field != nullptr && d.getPlotArea().getSmallestIntegerContainer().contains (field->getBounds()) && ! field->getBounds().toFloat().contains (at), "the field of a dot at " + where + " is inside the display: " + (field != nullptr ? field->getBounds().toString() : juce::String()));
+        if (field != nullptr) field->onEscapeKey();
+        st::pumpMessages (0.02);
+    }
+
     // ---- a fixed display range is a floor: no node gets lost
     for (int range = 0; range < 4; ++range)
     {
@@ -3250,13 +3271,14 @@ static void testInterrupted (StEqProcessor& p)
                 return std::pair<juce::Component*, juce::Point<float>> { k, k->getDialBounds().getCentre() };
         return std::pair<juce::Component*, juce::Point<float>> {};
     };
-    const std::array<Drag, 8> drags { Drag {
+    const std::array<Drag, 9> drags { Drag {
         "a dot", [&] { return std::pair<juce::Component*, juce::Point<float>> { display(), display()->dotPosition (1) }; } }, {
         "a range handle", [&] { return std::pair<juce::Component*, juce::Point<float>> { display(), display()->dotPosition (1).withY (display()->yForDb (band (1).gain + band (1).dynRange)) }; } }, {
         "the trigger range", [&] { return std::pair<juce::Component*, juce::Point<float>> { display(), { display()->xForHz (band (1).trigLo), (float) (editor().getPanelY() + BandPanel::marginTop) - 12.0f } }; } }, {
         "the small box's threshold", [&] { return inBox ("threshold"); } }, {
         "the headphones", [&] { return inBox ("solo"); } }, {
         "the Gain dial", [&] { return knob ("gain"); } }, {
+        "the ring around Gain", [&] { auto k = knob ("gain"); k.second.x -= 0.5f * dynamic_cast<st::Knob*> (k.first)->getDialBounds().getWidth() + 3.0f; return k; } }, {
         "the threshold meter", [&] { auto& t = editor().getBandPanel()->getThresholdMeter(); return std::pair<juce::Component*, juce::Point<float>> { &t, t.getLocalBounds().toFloat().getCentre() }; } }, {
         "a grip", [&] { auto& s = editor().getBandPanel()->getScale(); return std::pair<juce::Component*, juce::Point<float>> { &s, s.getGripPosition (1) }; } } };
     for (const auto& drag : drags)
@@ -3286,6 +3308,84 @@ static void testInterrupted (StEqProcessor& p)
             check (p.soloBand.load() == -1, juce::String (drag.what) + ": ... and nothing stays soloed when " + when);
             p.soloBand = -1;
         }
+
+    // ---- the headphones of a band that is only pointed at, and it goes: the selected one is not moved instead
+    {
+        open();
+        auto& d = editor().getDisplay();
+        MouseSim m { d, {} };
+        d.setSelection ({ 1 }, 1);
+        d.mouseMove (m.ev (d.dotPosition (1), {}));
+        d.mouseMove (m.ev (d.dotPosition (0), {}));
+        check (d.getReadoutBand() == 0, "another dot shows its box");
+        gestures.open.clear();
+        const auto at = d.getReadoutPart (0, "solo").getCentre();
+        const auto before = band (1);
+        m.down = at;
+        d.mouseDown (m.ev (at, lb));
+        check (p.soloBand.load() == 0 && ! gestures.closed(), "... and its headphones play it");
+        p.removeBand (0);
+        d.mouseDrag (m.ev (at.translated (40.0f, -20.0f), lb, 1, true));
+        check (band (1) == before && p.soloBand.load() == -1 && gestures.closed(), "a band that goes while it is listened to leaves the selected one alone");
+        d.mouseUp (m.ev (at.translated (40.0f, -20.0f), {}, 1, true));
+        frames (0.1);
+        check (d.getReadoutBand() == 1, "... whose box is back");
+    }
+
+    // ---- Escape and Cmd-A in the middle of a drag of a range handle: it goes on with its own bands
+    for (const bool all : { false, true })
+    {
+        open();
+        auto& d = editor().getDisplay();
+        MouseSim m { d, {} };
+        d.setSelection ({ 1 }, 1);
+        frames (0.5);
+        gestures.open.clear();
+        const float other = band (0).dynRange, was = band (1).dynRange;
+        const auto at = d.dotPosition (1).withY (d.yForDb (band (1).gain + was));
+        m.down = at;
+        d.mouseDown (m.ev (at, lb));
+        d.mouseDrag (m.ev (at.translated (0.0f, -5.0f), lb, 1, true));
+        d.keyPressed (all ? juce::KeyPress ('A', MK (MK::commandModifier), 0) : juce::KeyPress (juce::KeyPress::escapeKey));
+        check (d.getSelection().size() == (all ? 3 : 0), "the key works during a drag");
+        d.mouseDrag (m.ev (at.translated (0.0f, -20.0f), lb, 1, true));
+        d.mouseUp (m.ev (at.translated (0.0f, -20.0f), {}, 1, true));
+        check (near (band (1).dynRange - was, d.dbForY (0.0f) - d.dbForY (20.0f)) && juce::exactlyEqual (band (0).dynRange, other) && gestures.closed(), "... and the range handle goes on with its own band (" + juce::String (band (1).dynRange, 2) + ")");
+    }
+
+    // ---- what was typed counts as soon as something else is pressed, before that and as a step of its own
+    {
+        open();
+        auto& d = editor().getDisplay();
+        MouseSim m { d, {} };
+        d.setSelection ({ 1 }, 1);
+        p.setBandValue (1, "dyn_auto", 0.0f);
+        p.setBandValue (1, "dyn_thresh", -30.0f);
+        d.syncFromParameters();
+        frames (0.5);
+        auto start = [&] { st::StateUndoManager::takeValuesOf (&p.undoManager); p.undoManager.clearUndoHistory(); };
+        auto steps = [&] { int n = 0; for (st::StateUndoManager::takeValuesOf (&p.undoManager); p.undoManager.canUndo() && n < 9; ++n) p.undoManager.undo(); d.syncFromParameters(); return n; };
+        start();
+        m.doubleClick (d.dotPosition (1).withY (d.yForDb (band (1).gain + band (1).dynRange)));
+        if (auto* field = st::testing::openField (d)) field->setText ("-8", false);
+        m.drag (d.dotPosition (1), d.dotPosition (1).translated (0.0f, 20.0f));
+        check (near (band (1).dynRange, -8.0f), "a range that was typed stays when the dot is dragged next (" + juce::String (band (1).dynRange, 2) + ")");
+        check (steps() == 2, "... two undo steps");
+        auto& panel = *editor().getBandPanel();
+        auto& meter = panel.getThresholdMeter();
+        MouseSim t { meter, {} };
+        const auto middle = meter.getLocalBounds().toFloat().getCentre();
+        auto type = [&] { t.doubleClick (middle); if (auto* field = st::testing::openField (panel)) field->setText ("-21", false); };
+        start();
+        type();
+        t.drag (middle, middle.translated (0.0f, -10.0f));
+        check (band (1).dynThresh > -21.0f && band (1).dynThresh < -18.0f, "the threshold's meter goes on from what was typed (" + juce::String (band (1).dynThresh, 2) + ")");
+        check (steps() == 2, "... two undo steps");
+        type();
+        t.click (middle, MK (MK::commandModifier));
+        st::pumpMessages (0.05);
+        check (band (1).dynAuto, "... and a reset right after typing stays");
+    }
 
     ed.reset();
     p.removeListener (&gestures);

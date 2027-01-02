@@ -188,7 +188,8 @@ namespace
         GroupControl (StEqProcessor& p, int b, const std::function<juce::Array<int>()>& s, const char* id) : proc (p), band (b), getSelection (s), suffix (id) {}
 
         juce::Array<int> targets() const { return BandGroup::membersOf (proc, getSelection ? getSelection() : juce::Array<int> { band }, band, suffix); }
-        void step (const juce::String& name) { st::StateUndoManager::takeValuesOf (&proc.undoManager); proc.undoManager.beginNewTransaction (name); }
+        /** A new undo step; what was typed in an open field counts before it. */
+        void step (const juce::String& name) { st::ValueEntry::closeAny(); st::StateUndoManager::takeValuesOf (&proc.undoManager); proc.undoManager.beginNewTransaction (name); }
         /** The parameter's menu (right-click). */
         void showMenu (const std::function<void (juce::PopupMenu&)>& addItems = {}) { st::showParameterMenu (*this, proc.bandParam (band, suffix), [this] { reset(); }, addItems); }
         virtual void reset()
