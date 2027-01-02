@@ -43,7 +43,8 @@ Plugin-specific notes:
   treated like any other. `b<n>_sat` other than Off on a used band is part of the layout (`anySaturatedBand`): in Natural and
   Linear Phase it means oversampling and latency. The drive must never be, or dragging it would interrupt the sound. Any stage
   with latency behind the EQ belongs in `Engine::getLatencySamples()`; the bypass and the raw dry copy follow from it.
-  Tests: `tests/ToneTests.cpp` (parts `tone...`, `saturation`, `transient`).
+  Tests: `tests/ToneTests.cpp` (parts `tone...`, `saturation`, `transient`), the island's page: `--only tonepage`.
+- New factory presets go to the end of the list, whatever their category: sessions remember a preset by its place as well.
 - 3D mode (`mode_3d`, per instance, on by default; settings menu; presets and A/B leave it alone via the shell's
   `keepParameters`): each band's `depth` (0..100 %, read as 0 while
   3D mode is off). Engine (`applyBandWithDepth`): the band's change (out - in) moves back — a boost loses some
@@ -72,14 +73,15 @@ Plugin-specific notes:
   the top of the arch; `kScale`). The display draws a blurred copy of itself inside the island's outline
   (`EqDisplay::setFrost`, fed by the editor every frame) and skips what that covers; the island tints it. Frequency and
   Q are not knobs: they live on the arch in `st::FrequencyScale`. Gain (with the dynamic range on its rim) and Depth
-  (3D mode only) are `Knob::Look::glass`; only the range marker is white. The dynamics button opens the dynamics
-  section in place and never changes the sound; the headphones latch the band's solo until clicked again, the island
+  (3D mode only) are `Knob::Look::glass`; only the range marker is white. The dynamics and the tone button open a section in
+  the same place, one at a time (`BandPanel::Section`, uiState `dynExpanded` / `toneExpanded`), and never change the sound; the
+  threshold is on both pages while the tone follows it; the headphones latch the band's solo until clicked again, the island
   closes or the window does. Island colours are `ink` in BandIsland.cpp, not the warm theme text.
 - The window has a free size (`StEqEditor::windowSize`, the shell's `FreeSize`): the island and the popovers keep theirs,
   `EqDisplay::resized` ends the EQ range above the island. Place things from `getContent()`, not from `designWidth` /
   `designHeight`: those are the released window, which sessions without a saved size still open with.
 - Several selected bands: `BandGroup` moves one value of all of them by the same way, each limited on its own; the island's
-  dials (`GroupKnob`), the threshold meter, the range handle, the small box and the wheel use it. Thresholds start from
+  dials (`GroupKnob`), the tone's flavour, *Dynamic* and clear, the threshold meter, the range handle, the small box and the wheel use it. Thresholds start from
   where an automatic one is. Only the control in use takes the others along, so automation of one band stays there.
 - The display's small box (`readout...` in EqDisplay) keeps its own place: it holds still under the pointer, goes back
   beside its dot otherwise, and stays for a selected band. It is painted over the stored pictures: `repaint()` is enough.

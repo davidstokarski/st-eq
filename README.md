@@ -53,9 +53,10 @@ or copy `ST EQ.vst3` to `~/.vst3/`.
   create one, or the band menu) and each frequency inside it is compressed / expanded on its own — resonances that
   come and go are tamed without touching the rest of the band. Density and Tilt in the expanded section;
   linear phase (adds the processing resolution's FFT size of latency)
-- **Transient, Sustain and Saturation per band** (bells, shelves and tilts): more or less attack, more or less tail, and Solid State,
-  Tube, Tape or Diode colour on the band's part of the sound only, at the level it came in with. *Follows Dynamics* opens them with
-  the band's threshold, also without a dynamic range; in a spectral band then only the loud frequencies get them. Natural and
+- **Transient, Sustain and Saturation per band** (bells, shelves and tilts; the wave button on the island opens them): more or less
+  attack, more or less tail, and Solid State, Tube, Tape or Diode colour on the band's part of the sound only, at the level it came
+  in with. *Dynamic* opens them with the band's threshold, also without a dynamic range; in a spectral band then only the loud
+  frequencies get them. A small wave marks the dots of such bands. Natural and
   Linear Phase oversample the saturation (4x at 44.1 / 48 kHz, 2x at 88.2 / 96 kHz; 1.3 ms more latency at 48 kHz), Zero Latency stays at zero
 - **Multiview** (centre of the bottom bar): every ST plug-in in the session, covering the whole plugin window — a row
   per track with its name and colour and each ST plug-in on it as a module side by side (ST EQ first, then ST Sat...),
@@ -65,7 +66,7 @@ or copy `ST EQ.vst3` to `~/.vst3/`.
 - **Parameter display**: hover a dot for live values (drag, wheel or double-click them; a dynamic band has its range and
   threshold there, too) and quick buttons — shape, bypass, delete, and headphones: click and hold to solo the band, drag
   while listening to move it. A selected band's display stays open until you press elsewhere
-- **Several bands at once**: gain, Q, range, threshold, attack and release of all selected bands move together, whichever
+- **Several bands at once**: gain, Q, range, threshold, attack, release and tone of all selected bands move together, whichever
   way you change them (island, parameter display, range handle, wheel); each keeps its distance to the others
 - **EQ Sketch**: draw the curve you want; bands appear while you draw
 - **EQ Match**: learn a reference (side chain, or another ST EQ instance) and match your track to it, with detail,
@@ -91,7 +92,7 @@ or copy `ST EQ.vst3` to `~/.vst3/`.
 | Frequency | drag the island's scale like a tape, or scroll on it (Shift = fine, and between notes); double-click to type |
 | Gain by wheel | Cmd + wheel over a dot; with Alt the range goes the other way |
 | Dynamic range | Alt + wheel, drag the range handle, or drag the ring around Gain |
-| Threshold | drag the meter in the dynamics section or scroll on it; double-click to type, Cmd-click = automatic |
+| Threshold | drag the meter in the dynamics section (also in the tone section while *Dynamic* is on) or scroll on it; double-click to type, Cmd-click = automatic |
 | Invert the gain | Shift-Cmd-click a dot (Shift-Ctrl on Windows and Linux); all selected bands if it is one of them |
 | Fine | hold Shift, for every drag and for the wheel |
 | Select | click, Cmd-click to add, Shift-click for a range, drag a rectangle; Cmd-A all |
