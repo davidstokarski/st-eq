@@ -261,7 +261,9 @@ private:
     int readoutBand = -1, readoutLast = -1;        // open, and the one still fading out
     juce::Point<float> readoutAt, readoutSoloAt;   // its top left corner, now and when a solo drag began
     bool readoutHeld = false, readoutNear = false; // the pointer is in it or on the way; ... or on its dot or range handle
-    bool readoutDynamic = false;                   // has the lines of a dynamic band (they stay while it is held)
+    int readoutDynamics = 0;                       // its lines of the dynamics (they stay while it is held)
+    /** 1: the threshold, where only the tone follows it; 2: the range as well. */
+    static int dynamicLines (const BandParams& p) noexcept { return p.isDynamic() ? 2 : p.detects() ? 1 : 0; }
     double readoutLeaving = 0.0;                   // seconds left once nothing keeps it
     st::Animated readoutAlpha;
     void openReadout (int band);

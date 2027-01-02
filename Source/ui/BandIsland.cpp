@@ -169,16 +169,22 @@ namespace
     }
 
     //==========================================================================
-    /** What the threshold's controls act on: this band and the dynamic ones selected with it. */
-    struct ThresholdControl : juce::Component, juce::SettableTooltipClient
+    /** A control of this band that takes those selected with it along (BandGroup::membersOf says which). */
+    struct GroupControl : juce::Component, juce::SettableTooltipClient
     {
         StEqProcessor& proc;
         const int band;
         const std::function<juce::Array<int>()>& getSelection;
-        ThresholdControl (StEqProcessor& p, int b, const std::function<juce::Array<int>()>& s) : proc (p), band (b), getSelection (s) {}
+        const juce::String suffix;
+        GroupControl (StEqProcessor& p, int b, const std::function<juce::Array<int>()>& s, const char* id) : proc (p), band (b), getSelection (s), suffix (id) {}
 
-        juce::Array<int> targets() const { return BandGroup::membersOf (proc, getSelection ? getSelection() : juce::Array<int> { band }, band, "dyn_thresh"); }
+        juce::Array<int> targets() const { return BandGroup::membersOf (proc, getSelection ? getSelection() : juce::Array<int> { band }, band, suffix); }
         void step (const juce::String& name) { st::StateUndoManager::takeValuesOf (&proc.undoManager); proc.undoManager.beginNewTransaction (name); }
+    };
+
+    struct ThresholdControl : GroupControl
+    {
+        ThresholdControl (StEqProcessor& p, int b, const std::function<juce::Array<int>()>& s) : GroupControl (p, b, s, "dyn_thresh") {}
         void setAutomatic (bool on)
         {
             step ("Auto threshold");
@@ -386,7 +392,52 @@ namespace
         }
     };
 
-    /** "Gain-Q" above the shape tab of a bell: lit in the band's colour when on. */
+    /** The saturation's flavour: click for the menu, wheel steps. */
+    struct FlavourButton : GroupControl
+    {
+        st::WheelTurn wheel;
+        FlavourButton (StEqProcessor& p, int b, const std::function<juce::Array<int>()>& s) : GroupControl (p, b, s, "sat")
+        {
+            setTooltip ("Saturation of the band's own part of the sound. Natural and Linear Phase oversample it (a little more latency), Zero Latency does not");
+            setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        }
+        int index() const { return (int) proc.getBand (band).tone.saturation; }
+        void pick (int i)
+        {
+            step ("Saturation");
+            for (int b : targets()) proc.setBandValue (b, suffix, (float) i);
+            repaint();
+        }
+        void paint (juce::Graphics& g) override
+        {
+            const auto r = getLocalBounds().toFloat();
+            const int i = index();
+            paintTab (g, r, isMouseOver());
+            g.setFont (st::fonts::semibold (ui (13.5f)));
+            g.setColour (isMouseOver() ? juce::Colours::white : i > 0 ? ink::label : ink::value);
+            g.drawFittedText (saturationNames[i], r.withTrimmedLeft (ui (12.0f)).withTrimmedRight (ui (24.0f)).toNearestInt(), juce::Justification::centredLeft, 1, 0.8f);
+            paintMenuArrow (g, r, isMouseOver());
+        }
+        void mouseEnter (const juce::MouseEvent&) override { repaint(); }
+        void mouseExit (const juce::MouseEvent&) override { repaint(); }
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (e.mods.isPopupMenu()) return;
+            juce::PopupMenu m;
+            for (int i = 0; i < saturationNames.size(); ++i)
+            {
+                m.addItem (i + 1, saturationNames[i], true, i == index());
+                if (i == 0) m.addSeparator();
+            }
+            st::showMenu (m, this, [safe = juce::Component::SafePointer<FlavourButton> (this)] (int r) { if (safe != nullptr && r > 0) safe->pick (r - 1); });
+        }
+        void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
+        {
+            if (const int to = juce::jlimit (0, saturationNames.size() - 1, index() - wheel.entries (this, st::feel::wheelSteps (e, w))); to != index()) pick (to);
+        }
+    };
+
+    /** A word with a dot ("Gain-Q" above the shape tab of a bell, "Dynamic" in the tone section): lit in the band's colour when on. */
     struct TextToggle : juce::Button
     {
         juce::Colour on;
@@ -421,7 +472,9 @@ void IslandButton::timerCallback()
     lit.setTarget (getToggleState() ? 1.0f : 0.0f);
     const bool a = hover.tick (1.0 / 60.0, 16.0f);
     const bool b = lit.tick (1.0 / 60.0, 12.0f);
-    const bool moving = a || b;
+    opened.setTarget (open ? 1.0f : 0.0f);
+    const bool c = opened.tick (1.0 / 60.0, 12.0f);
+    const bool moving = a || b || c;
     repaint();
     if (! moving) stopTimer();
 }
@@ -431,6 +484,12 @@ void IslandButton::paintButton (juce::Graphics& g, bool, bool)
     const auto r = getLocalBounds().toFloat();
     const auto area = r.reduced (juce::jmax (2.5f, r.getHeight() * 0.15f));
     const float h = hover.current, on = lit.current;
+
+    if (opened.current > 0.01f)
+    {
+        g.setColour (juce::Colours::white.withAlpha (0.075f * opened.current));
+        g.fillRoundedRectangle (r.reduced (0.5f), ui (7.0f));
+    }
 
     // quiet grey at rest, eases to white on hover; "on" lights in its colour
     auto col = ink::icon.withAlpha (isEnabled() ? 0.95f : 0.3f).interpolatedWith (juce::Colours::white, h);
@@ -531,7 +590,7 @@ void PlacementButton::mouseDown (const juce::MouseEvent& e)
 }
 
 //==============================================================================
-BandPanel::BandPanel (StEqProcessor& p, int b, int selected, bool expand) : proc (p), band (b), numSelected (selected)
+BandPanel::BandPanel (StEqProcessor& p, int b, int selected, Section open) : proc (p), band (b), numSelected (selected)
 {
     auto* um = &proc.undoManager;
     auto P = [this] (const char* s) -> juce::RangedAudioParameter& { return proc.bandParam (band, s); };
@@ -565,6 +624,11 @@ BandPanel::BandPanel (StEqProcessor& p, int b, int selected, bool expand) : proc
     knob (release, "dyn_release", "Release");
     knob (density, "spec_density", "Spectral density: low = neighbouring frequencies react together, high = each frequency on its own");
     knob (depth, "depth", "Depth (3D mode): moves the band back. Boosts get wider with small room reflections; cuts leave the centre and move to the sides");
+    knob (transient, "trans", "Transient: more or less attack in the band's part of the sound");
+    knob (sustain, "sus", "Sustain: longer or shorter tails in the band's part of the sound");
+    knob (drive, "sat_drive", "Saturation: how hard the band is driven. It keeps its level");
+    transient->setBipolar (true);
+    sustain->setBipolar (true);
     gain->setRecessed (true);
     gain->setBipolar (true);
     gain->setRing ("dyn_range", "Range");
@@ -574,12 +638,15 @@ BandPanel::BandPanel (StEqProcessor& p, int b, int selected, bool expand) : proc
     threshold = std::make_unique<ThresholdMeter> (proc, band, getSelection);
     autoBox = std::make_unique<AutoBox> (proc, band, getSelection);
     triggerButton = std::make_unique<TriggerButton> (proc, band);
+    flavour = std::make_unique<FlavourButton> (proc, band, getSelection);
+    followButton = std::make_unique<TextToggle> ("Dynamic", "Transient, sustain and saturation follow the band's dynamics: they come in above the threshold, with its attack and release, "
+                                                            "also without a range. In a spectral band only the loud frequencies get them", col);
 
     for (juce::Component* c : { (juce::Component*) shape.get(), (juce::Component*) placement.get(), (juce::Component*) slope.get(), (juce::Component*) gainQButton.get(),
-                                threshold.get(), autoBox.get(), triggerButton.get() })
+                                threshold.get(), autoBox.get(), triggerButton.get(), flavour.get(), (juce::Component*) followButton.get() })
         addAndMakeVisible (c);
-    for (auto* ib : { &powerButton, &dynamicsButton, &listenButton, &notesButton, &prevButton, &nextButton, &splitButton, &closeButton,
-                      &dynBypassButton, &spectralButton, &tiltButton, &sidechainButton, &auditionButton, &clearDynButton })
+    for (auto* ib : { &powerButton, &dynamicsButton, &toneButton, &listenButton, &notesButton, &prevButton, &nextButton, &splitButton, &closeButton,
+                      &dynBypassButton, &spectralButton, &tiltButton, &sidechainButton, &auditionButton, &clearDynButton, &clearToneButton })
     {
         ib->setOnColour (col);
         addAndMakeVisible (*ib);
@@ -587,7 +654,8 @@ BandPanel::BandPanel (StEqProcessor& p, int b, int selected, bool expand) : proc
 
     auto toggle = [this] (const char* name, const char* id, float value) { proc.undoManager.beginNewTransaction (name); proc.setBandValue (band, id, value); };
     powerButton.onClick = [this, toggle] { toggle ("Bypass band", "bypass", proc.getBand (band).bypass ? 0.0f : 1.0f); };
-    dynamicsButton.onClick = [this] { setExpanded (! expanded); };
+    dynamicsButton.onClick = [this] { setSection (section == Section::dynamics ? Section::none : Section::dynamics); };
+    toneButton.onClick = [this] { setSection (section == Section::tone ? Section::none : Section::tone); };
     listenButton.onClick = [this] { setListening (! isListening()); };
     notesButton.onClick = [this] { if (onNotesToggled) onNotesToggled(); };
     prevButton.onClick = [this] { if (onPrevious) onPrevious(); };
@@ -599,7 +667,14 @@ BandPanel::BandPanel (StEqProcessor& p, int b, int selected, bool expand) : proc
     spectralButton.onClick = [this, toggle] { toggle ("Spectral dynamics", "spectral", proc.getBand (band).spectral ? 0.0f : 1.0f); };
     tiltButton.onClick = [this, toggle] { toggle ("Spectral tilt", "spec_tilt", proc.getBand (band).specTilt ? 0.0f : 1.0f); };
     sidechainButton.onClick = [this, toggle] { toggle ("Side chain", "dyn_sc", proc.getBand (band).sidechain ? 0.0f : 1.0f); };
-    clearDynButton.onClick = [this, toggle] { toggle ("Clear dynamics", "dyn_range", 0.0f); setExpanded (false); };
+    clearDynButton.onClick = [this] { proc.undoManager.beginNewTransaction ("Clear dynamics"); proc.clearDynamics ({ band }); setSection (Section::none); };
+    followButton->onClick = [this]
+    {
+        const float on = proc.getBand (band).tone.followsDynamics ? 0.0f : 1.0f;
+        proc.undoManager.beginNewTransaction ("Tone follows dynamics");
+        for (int other : targets ("tone_dyn")) proc.setBandValue (other, "tone_dyn", on);
+    };
+    clearToneButton.onClick = [this] { proc.undoManager.beginNewTransaction ("Clear tone"); proc.clearTone (targets ("trans")); setSection (Section::none); };
     auditionButton.setOnColour (t.warning);
     auditionButton.onStateChange = [this]
     {
@@ -607,9 +682,10 @@ BandPanel::BandPanel (StEqProcessor& p, int b, int selected, bool expand) : proc
         else if (proc.soloTrigger.load() && proc.soloBand.load() == band) { proc.soloBand = -1; proc.soloTrigger = false; }
     };
 
-    expanded = expand && isDynamic();
-    expAmt.snap (expanded ? 1.0f : 0.0f);
+    setSection (open);
+    expAmt.snap (expAmt.target);
     specAmt.snap (proc.getBand (band).spectral ? 1.0f : 0.0f);
+    followAmt.snap (proc.getBand (band).followsDynamics() ? 1.0f : 0.0f);
     last3d = proc.refs.is3D();
     depthAmt.snap (last3d ? 1.0f : 0.0f);
     setSize (getPreferredWidth(), height);
@@ -624,8 +700,7 @@ BandPanel::~BandPanel()
     if (proc.soloTrigger.load() && proc.soloBand.load() == band) { proc.soloBand = -1; proc.soloTrigger = false; }
 }
 
-bool BandPanel::hasDynamics() const { return st::dsp::eq::hasGain (proc.getBand (band).shape); }
-bool BandPanel::isDynamic() const { return hasDynamics() && std::abs (proc.getBand (band).dynRange) > 0.05f; }
+juce::Array<int> BandPanel::targets (const juce::String& suffix) const { return BandGroup::membersOf (proc, getSelection ? getSelection() : juce::Array<int> { band }, band, suffix); }
 bool BandPanel::isListening() const { return proc.soloBand.load() == band && ! proc.soloTrigger.load(); }
 
 void BandPanel::setListening (bool on)
@@ -635,14 +710,22 @@ void BandPanel::setListening (bool on)
     latchedSolo = on;
 }
 
-void BandPanel::setExpanded (bool e)
+void BandPanel::setSection (Section s)
 {
-    e = e && hasDynamics();
-    if (e == expanded) return;
-    expanded = e;
-    expAmt.setTarget (e ? 1.0f : 0.0f);
+    if (! st::dsp::eq::hasGain (proc.getBand (band).shape)) s = Section::none;
+    if (s == section) return;
+    section = s;
+    if (s != Section::none)
+    {
+        pageAmt.setTarget (s == Section::tone ? 1.0f : 0.0f);
+        if (expAmt.current < 0.02f) pageAmt.snap (pageAmt.target);
+    }
+    expAmt.setTarget (s != Section::none ? 1.0f : 0.0f);
     animating = true;
-    dynamicsButton.setTooltip (e ? "Hide dynamics settings" : "Dynamics settings");
+    dynamicsButton.setOpen (s == Section::dynamics);
+    toneButton.setOpen (s == Section::tone);
+    dynamicsButton.setTooltip (s == Section::dynamics ? "Hide dynamics settings" : "Dynamics settings");
+    toneButton.setTooltip (s == Section::tone ? "Hide tone settings" : "Tone: transient, sustain and saturation");
     if (onSizeChanged) onSizeChanged();
 }
 
@@ -652,7 +735,7 @@ juce::Rectangle<int> BandPanel::box (float cx, float cy, float w, float h) const
 }
 
 // Closed: gain and depth sit together in the middle (gain alone without 3D mode). Open: they move out to the sides
-// and the dynamics section fills the room between them.
+// and the section fills the room between them.
 float BandPanel::gainX() const noexcept
 {
     const float d = depthAmt.current;
@@ -667,23 +750,24 @@ void BandPanel::advance (double dt)
 
     if (animating)
     {
-        const bool a = expAmt.tick (dt, 14.0f), b = specAmt.tick (dt, 14.0f), c = depthAmt.tick (dt, 14.0f);
+        const bool a = expAmt.tick (dt, 14.0f), b = specAmt.tick (dt, 14.0f), c = depthAmt.tick (dt, 14.0f),
+                   d = pageAmt.tick (dt, 14.0f), e = followAmt.tick (dt, 14.0f);
         backgroundCache = {};
         if (getWidth() != getPreferredWidth()) setSize (getPreferredWidth(), height);
         else resized();
         repaint();
-        animating = a || b || c;
+        animating = a || b || c || d || e;
     }
 
     int mask = 0, bit = 1;
-    for (auto* k : { gain.get(), attack.get(), release.get(), density.get(), depth.get() })
+    for (auto* k : { gain.get(), attack.get(), release.get(), density.get(), depth.get(), transient.get(), sustain.get(), drive.get() })
     {
         if (k->isMouseOverOrDragging()) mask |= bit;
         bit <<= 1;
     }
     if (mask != lastHoverMask) { lastHoverMask = mask; repaint(); }
 
-    if (expAmt.current > 0.02f)
+    if (thresholdAlpha() > 0.02f)
     {
         auto* meter = static_cast<ThresholdMeter*> (threshold.get());
         const bool used = meter->isInUse();
@@ -711,7 +795,7 @@ void BandPanel::readState (bool force)
         const auto& o = lastParams;
         auto same = [] (float a, float b) { return juce::exactlyEqual (a, b); };
         if (! same (p.dynRange, o.dynRange) || ! same (p.dynThresh, o.dynThresh) || ! same (p.attackMs, o.attackMs) || ! same (p.releaseMs, o.releaseMs)
-            || ! same (p.specDensity, o.specDensity) || p.dynAuto != o.dynAuto)
+            || ! same (p.specDensity, o.specDensity) || p.dynAuto != o.dynAuto || ! (p.tone == o.tone))
             scale->edited (st::FrequencyScale::Edit::dynamics);
         else if (! same (p.gain, o.gain)) scale->edited (st::FrequencyScale::Edit::gain);
     }
@@ -725,9 +809,10 @@ void BandPanel::readState (bool force)
         if (onSizeChanged) onSizeChanged();
     }
     if (! juce::exactlyEqual (specAmt.target, p.spectral ? 1.0f : 0.0f)) { specAmt.setTarget (p.spectral ? 1.0f : 0.0f); animating = true; }
+    if (const float f = p.followsDynamics() ? 1.0f : 0.0f; ! juce::exactlyEqual (followAmt.target, f)) { followAmt.setTarget (f); animating = true; }
 
     const bool canGain = st::dsp::eq::hasGain (p.shape);
-    if (! canGain && expanded) setExpanded (false);
+    if (! canGain) setSection (Section::none);
     gain->setEnabled (canGain);
     gain->setAlpha (canGain ? 1.0f : 0.4f);
     scale->setQEnabled (st::dsp::eq::hasQ (p.shape));
@@ -736,14 +821,19 @@ void BandPanel::readState (bool force)
     gainQButton->setToggleState (p.gainQ, juce::dontSendNotification);
     powerButton.setToggleState (! p.bypass, juce::dontSendNotification);
     dynamicsButton.setEnabled (canGain);
-    dynamicsButton.setToggleState (p.isDynamic(), juce::dontSendNotification);
+    dynamicsButton.setToggleState (p.detects(), juce::dontSendNotification);
+    toneButton.setEnabled (canGain);
+    toneButton.setToggleState (p.hasTone(), juce::dontSendNotification);
+    drive->setEnabled (p.tone.saturates());
+    followButton->setToggleState (p.tone.followsDynamics, juce::dontSendNotification);
+    clearToneButton.setEnabled (p.hasTone() || p.tone.followsDynamics);
     dynBypassButton.setToggleState (! p.dynBypass, juce::dontSendNotification);
     spectralButton.setToggleState (p.spectral, juce::dontSendNotification);
     tiltButton.setToggleState (p.specTilt, juce::dontSendNotification);
     sidechainButton.setToggleState (p.sidechain, juce::dontSendNotification);
     splitButton.setEnabled (p.place == Placement::stereo);
-    clearDynButton.setEnabled (isDynamic());
-    if (expanded) autoBox->repaint();
+    clearDynButton.setEnabled (p.usesDynamics());
+    if (section != Section::none) { autoBox->repaint(); flavour->repaint(); }
     repaint();
 }
 
@@ -803,10 +893,11 @@ void BandPanel::resized()
 
     auto button = [this] (IslandButton& b, float cx, float cy) { b.setBounds (box (cx, cy, 27.0f, 27.0f)); };
     constexpr float row = 165.0f;
-    button (powerButton, x0 + 30.0f, row);
-    button (dynamicsButton, x0 + 66.0f, row);
-    button (listenButton, x0 + 102.0f, row);
-    button (notesButton, x0 + 138.0f, row);
+    button (powerButton, x0 + 28.0f, row);
+    button (dynamicsButton, x0 + 59.0f, row);
+    button (toneButton, x0 + 90.0f, row);
+    button (listenButton, x0 + 121.0f, row);
+    button (notesButton, x0 + 152.0f, row);
     button (prevButton, x1 - 130.0f, row);
     button (nextButton, x1 - 90.0f, row);
     button (splitButton, x1 - 58.0f, row);
@@ -827,14 +918,25 @@ void BandPanel::resized()
     button (auditionButton, m + 76.0f, row);
     button (clearDynButton, m + 116.0f, row);
 
+    // the tone's page, in the same place
+    knobBox (*transient, transientX(), 108.0f, 20.0f, false);
+    knobBox (*sustain, sustainX(), 108.0f, 20.0f, false);
+    knobBox (*drive, m + 62.0f, 108.0f, 20.0f, false);
+    followButton->setBounds (box (m - 62.0f, row, 76.0f, 20.0f));
+    flavour->setBounds (box (m + 44.0f, row + 0.5f, 110.0f, 25.0f));
+    button (clearToneButton, m + 116.0f, row);
+
     auto fade = [] (juce::Component& c, float a)
     {
         c.setAlpha (juce::jlimit (0.0f, 1.0f, a));
         c.setVisible (a > 0.02f);
         c.setInterceptsMouseClicks (a > 0.5f, a > 0.5f);
     };
-    const float x = expAmt.current * expAmt.current;
-    for (auto* c : std::initializer_list<juce::Component*> { threshold.get(), autoBox.get(), triggerButton.get(), attack.get(), release.get(),
+    const float x = dynamicsAlpha(), tone = toneAlpha();
+    for (auto* c : std::initializer_list<juce::Component*> { threshold.get(), autoBox.get() }) fade (*c, thresholdAlpha());
+    for (auto* c : std::initializer_list<juce::Component*> { transient.get(), sustain.get(), flavour.get(), followButton.get(), &clearToneButton }) fade (*c, tone);
+    fade (*drive, tone);
+    for (auto* c : std::initializer_list<juce::Component*> { triggerButton.get(), attack.get(), release.get(),
                                                              &dynBypassButton, &spectralButton, &sidechainButton, &auditionButton, &clearDynButton })
         fade (*c, x);
     fade (*density, x * sp);
@@ -867,7 +969,7 @@ void BandPanel::paintBackground (juce::Graphics& g)
     g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha (0.1f), 0.0f, top, juce::Colours::white.withAlpha (0.0f), 0.0f, top + ui (62.0f), false));
     g.fillPath (outline);
 
-    // where the dynamics section sits, the glass is a touch darker
+    // where the section sits, the glass is a touch darker
     if (expAmt.current > 0.01f)
     {
         const auto r = juce::Rectangle<float> (ui (266.0f), ui (112.0f)).withCentre (toLocal (sectionX(), 133.0f));
@@ -965,16 +1067,26 @@ void BandPanel::paintOverChildren (juce::Graphics& g)
 
     if (expAmt.current > 0.02f)
     {
-        const float a = expAmt.current * expAmt.current, m = sectionX(), sp = specAmt.current;
+        const float a = dynamicsAlpha(), tone = toneAlpha(), m = sectionX(), sp = specAmt.current;
         auto caption = [&] (st::Knob& k, const char* text, float x, float alpha)
         {
             const bool value = k.isMouseOverOrDragging();
             paintCaption (g, toLocal (x, 141.0f), { { value ? juce::String() : juce::String (text), value ? k.getParameter().getCurrentValueAsText() : juce::String() } }, 12.5f, alpha);
         };
-        caption (*attack, "Attack", m - 74.0f + 2.0f * sp, a);
-        caption (*release, "Release", m - 18.0f - 10.0f * sp, a);
-        if (sp > 0.02f) caption (*density, "Density", m + 20.0f, a * sp);
-        if (showsThreshold) paintCaption (g, toLocal (m - 116.0f, 180.0f), { { juce::String(), signedDb (BandGroup::thresholdNow (proc, band), false) } }, 12.5f, a);
+        if (a > 0.02f)
+        {
+            caption (*attack, "Attack", m - 74.0f + 2.0f * sp, a);
+            caption (*release, "Release", m - 18.0f - 10.0f * sp, a);
+            if (sp > 0.02f) caption (*density, "Density", m + 20.0f, a * sp);
+        }
+        if (tone > 0.02f)
+        {
+            caption (*transient, "Transient", transientX(), tone);
+            caption (*sustain, "Sustain", sustainX(), tone);
+            caption (*drive, "Saturation", m + 62.0f, tone * (p.tone.saturates() ? 1.0f : 0.45f));
+            st::paint::fadedLine (g, toLocal (m + 14.0f, 86.0f), toLocal (m + 14.0f, 148.0f), juce::Colours::white.withAlpha (0.12f * tone), 1.0f, 0.35f);
+        }
+        if (showsThreshold) paintCaption (g, toLocal (m - 116.0f, 180.0f), { { juce::String(), signedDb (BandGroup::thresholdNow (proc, band), false) } }, 12.5f, thresholdAlpha());
     }
 }
 

@@ -1489,6 +1489,8 @@ void EqDisplay::paintDots (juce::Graphics& g)
                 g.drawText (letters[(int) p.place], juce::Rectangle<float> (12.0f, 12.0f).withCentre (c.translated (r + 6.0f, -r - 4.0f)),
                             juce::Justification::centred, false);
             }
+            if (p.hasTone())      // a small wave under it: transient, sustain or saturation at work
+                st::icons::draw (g, st::icons::Icon::drive, juce::Rectangle<float> (10.0f, 10.0f).withCentre (c.translated (r + 6.0f, r + 4.0f)), col.brighter (0.4f), 1.2f);
         }
 }
 
@@ -1503,7 +1505,9 @@ EqDisplay::Readout EqDisplay::readoutLayout (int b) const
     add (Part::freq);
     if (st::dsp::eq::hasGain (p.shape)) add (Part::gain);
     if (st::dsp::eq::hasQ (p.shape)) add (Part::q);
-    if (b == readoutLast ? readoutDynamic : p.isDynamic()) { add (Part::range); add (Part::threshold); }
+    const int dynamics = b == readoutLast ? readoutDynamics : dynamicLines (p);
+    if (dynamics > 1) add (Part::range);
+    if (dynamics > 0) add (Part::threshold);
 
     const float lineH = 14.0f, buttonsH = 20.0f, w = 100.0f;
     const juce::Point<float> size (w, buttonsH + lineH * (float) n + 8.0f);
@@ -1549,7 +1553,7 @@ void EqDisplay::openReadout (int b)
     if (b == readoutBand || sketchMode || ! juce::isPositiveAndBelow (b, kMaxBands) || ! bands[(size_t) b].used) return;
     readoutAlpha.current = readoutLast == b ? readoutAlpha.current : 0.0f;
     readoutLast = -1;                                      // (laid out where it belongs, not where the last one was)
-    readoutDynamic = bands[(size_t) b].isDynamic();
+    readoutDynamics = dynamicLines (bands[(size_t) b]);
     readoutAt = readoutLayout (b).box.getPosition();
     readoutBand = readoutLast = b;
     readoutHeld = false;
@@ -1578,7 +1582,7 @@ bool EqDisplay::advanceReadout (double dt)
     }
     if (readoutBand >= 0 && ! readoutHeld && drag != Drag::value && drag != Drag::solo)
     {
-        if (const bool dynamic = bands[(size_t) readoutBand].isDynamic(); dynamic != readoutDynamic) { readoutDynamic = dynamic; moved = true; }
+        if (const int lines = dynamicLines (bands[(size_t) readoutBand]); lines != readoutDynamics) { readoutDynamics = lines; moved = true; }
         const auto box = readoutLayout (readoutBand).box;
         const auto way = readoutPlace (readoutBand, { box.getWidth(), box.getHeight() }) - readoutAt;
         if (way.getDistanceFromOrigin() > 0.01f)
@@ -2690,7 +2694,7 @@ void EqDisplay::showBandMenu (int b)
     if (st::dsp::eq::hasGain (p.shape))
     {
         if (std::abs (p.dynRange) > 0.05f)
-            menu.addItem (juce::PopupMenu::Item ("Clear Dynamics").setAction ([setAll] { setAll ("dyn_range", 0.0f, "Clear dynamics"); }));
+            menu.addItem (juce::PopupMenu::Item ("Clear Dynamics").setAction ([this, targets] { proc.undoManager.beginNewTransaction ("Clear dynamics"); proc.clearDynamics (targets); }));
         else
             menu.addItem (juce::PopupMenu::Item ("Make Dynamic").setAction ([setAll] { setAll ("dyn_range", kNewDynamicRangeDb, "Make dynamic"); }));
         menu.addItem (juce::PopupMenu::Item ("Spectral Dynamics").setTicked (p.spectral && std::abs (p.dynRange) > 0.05f).setAction ([this, targets, p]
@@ -2703,6 +2707,8 @@ void EqDisplay::showBandMenu (int b)
                 proc.setBandValue (t, "spectral", on ? 1.0f : 0.0f);
             }
         }));
+        if (p.hasTone())
+            menu.addItem (juce::PopupMenu::Item ("Clear Tone").setAction ([this, targets] { proc.undoManager.beginNewTransaction ("Clear tone"); proc.clearTone (targets); }));
         menu.addItem (juce::PopupMenu::Item ("Invert Gain").setAction ([this, targets] { invertGain (targets); }));
     }
     if (p.shape == Shape::bell)
@@ -2764,7 +2770,8 @@ void EqDisplay::showEntry (int b, int field)
     const auto& p = bands[(size_t) b];
     if (field == 1 && ! st::dsp::eq::hasGain (p.shape)) field = 2;
     if (field == 2 && ! st::dsp::eq::hasQ (p.shape)) field = 3;
-    if (field >= 3 && ! p.isDynamic()) field = 0;
+    if (field == 3 && ! p.isDynamic()) field = 4;
+    if (field == 4 && ! p.detects()) field = 0;
     openReadout (b);
 
     auto ed = std::make_unique<EntryEditor>();

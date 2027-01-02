@@ -244,6 +244,19 @@ void StEqProcessor::setValue (const juce::String& id, float plain)
     }
 }
 
+void StEqProcessor::clearDynamics (const juce::Array<int>& bands)
+{
+    for (int b : bands)
+        for (auto* s : { "dyn_range", "tone_dyn" }) setBandValue (b, s, 0.0f);
+}
+
+void StEqProcessor::clearTone (const juce::Array<int>& bands)
+{
+    for (int b : bands)
+        for (auto* s : { "trans", "sus", "sat", "sat_drive", "tone_dyn" })
+            if (auto& p = bandParam (b, s); ! juce::exactlyEqual (p.getValue(), p.getDefaultValue())) setBandValue (b, s, p.convertFrom0to1 (p.getDefaultValue()));
+}
+
 void StEqProcessor::setBandValue (int band, const juce::String& suffix, float plain)
 {
     setValue (ids::band (band, suffix), plain);

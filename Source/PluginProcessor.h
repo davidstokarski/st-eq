@@ -46,6 +46,9 @@ public:
     void setBandSlope (int band, int slope);
     int addBand (steq::Shape, float freq, float gain, float q, int slope = 1, steq::Placement = steq::Placement::stereo, bool startNewTransaction = true);
     void removeBand (int band);
+    /** No dynamic range, and a tone that follows nothing / no tone. No undo transaction of their own. */
+    void clearDynamics (const juce::Array<int>& bands);
+    void clearTone (const juce::Array<int>& bands);
     /** Sets a band parameter (plain value) as a complete gesture. */
     void setBandValue (int band, const juce::String& suffix, float plain);
     void setValue (const juce::String& id, float plain);

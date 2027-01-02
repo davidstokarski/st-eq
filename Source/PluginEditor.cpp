@@ -176,7 +176,12 @@ void StEqEditor::updatePanel()
 
     const bool hadPanel = panel != nullptr;
     const bool listening = hadPanel && panel->isListening();   // keep listening while stepping through the bands
-    const bool wasExpanded = (bool) proc.uiState.getProperty ("dynExpanded", false);
+    // the section that was open stays open where the band uses it, and always if only the bands selected with it have changed
+    using Section = BandPanel::Section;
+    auto section = (bool) proc.uiState.getProperty ("dynExpanded", false) ? Section::dynamics
+                 : (bool) proc.uiState.getProperty ("toneExpanded", false) ? Section::tone : Section::none;
+    if (const auto p = proc.getBand (b); hadPanel && panel->getBand() == b) section = panel->getSection();
+    else if (! (section == Section::tone ? p.hasTone() : p.usesDynamics())) section = Section::none;
     if (hadPanel)
     {
         outgoing = std::move (panel);
@@ -184,7 +189,7 @@ void StEqEditor::updatePanel()
         outgoingFade.snap (outgoing->getAlpha());
     }
 
-    panel = std::make_unique<BandPanel> (proc, b, n, wasExpanded);
+    panel = std::make_unique<BandPanel> (proc, b, n, section);
     panel->getSelection = [this] { return display.getSelection(); };
     panel->onRemove = [this] { juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<StEqEditor> (this)] { if (safe != nullptr) safe->display.removeSelected(); }); };
     panel->onPrevious = [this] { stepBand (-1); };
@@ -201,7 +206,11 @@ void StEqEditor::updatePanel()
     panel->getScale().snapToTargets();
     panel->onSizeChanged = [this]
     {
-        if (panel != nullptr) proc.uiState.setProperty ("dynExpanded", panel->isExpanded(), nullptr);
+        if (panel != nullptr)
+        {
+            proc.uiState.setProperty ("dynExpanded", panel->getSection() == Section::dynamics, nullptr);
+            proc.uiState.setProperty ("toneExpanded", panel->getSection() == Section::tone, nullptr);
+        }
         animate (0.0);
     };
     panel->onSplit = [this]
@@ -330,7 +339,7 @@ void StEqEditor::animate (double dt)
         display.setFrost (frost, panelFade.current);
 
         // free trigger range bar just above the island while the dynamics section is open
-        if (panel->isExpanded()) display.setTriggerBar (panel->getBand(), (float) (getPanelY() + BandPanel::marginTop) - 12.0f);
+        if (panel->getSection() == BandPanel::Section::dynamics) display.setTriggerBar (panel->getBand(), (float) (getPanelY() + BandPanel::marginTop) - 12.0f);
         else display.setTriggerBar (-1, -1.0f);
     }
     else

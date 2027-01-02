@@ -6,15 +6,16 @@ namespace steq
 juce::Array<int> BandGroup::membersOf (const StEqProcessor& proc, const juce::Array<int>& selection, int band, const juce::String& suffix)
 {
     if (! selection.contains (band)) return { band };
-    const bool gain = suffix == "gain" || suffix == "dyn_range", dynamics = ! gain && (suffix.startsWith ("dyn_") || suffix.startsWith ("spec"));
+    auto takesPart = [&suffix] (const BandParams& p)
+    {
+        if (suffix == "q") return st::dsp::eq::hasQ (p.shape);
+        if (suffix == "sat_drive") return st::dsp::eq::hasGain (p.shape) && p.tone.saturates();
+        if (suffix == "gain" || suffix == "dyn_range" || suffix == "trans" || suffix == "sus" || suffix == "sat" || suffix == "tone_dyn") return st::dsp::eq::hasGain (p.shape);
+        return ! (suffix.startsWith ("dyn_") || suffix.startsWith ("spec")) || p.usesDynamics();
+    };
     juce::Array<int> all;
     for (int b : selection)
-    {
-        const auto p = proc.getBand (b);
-        if (b == band || (p.used && (gain ? st::dsp::eq::hasGain (p.shape) : suffix == "q" ? st::dsp::eq::hasQ (p.shape)
-                                                                          : ! dynamics || (st::dsp::eq::hasGain (p.shape) && std::abs (p.dynRange) > 0.05f))))
-            all.add (b);
-    }
+        if (const auto p = proc.getBand (b); b == band || (p.used && takesPart (p))) all.add (b);
     return all;
 }
 

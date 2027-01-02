@@ -50,6 +50,17 @@ namespace
             return set (ids::band (b, "spec_density"), density);
         }
 
+        /** What the last added band does to its part of the sound; `dynamic`: as far as its dynamics react. */
+        P& tone (float transient, float sustain, Saturation saturation = Saturation::off, float drive = 40.0f, bool dynamic = false)
+        {
+            const int b = next - 1;
+            set (ids::band (b, "trans"), transient);
+            set (ids::band (b, "sus"), sustain);
+            set (ids::band (b, "sat"), (float) (int) saturation);
+            set (ids::band (b, "sat_drive"), drive);
+            return set (ids::band (b, "tone_dyn"), dynamic ? 1.0f : 0.0f);
+        }
+
         P& set (const juce::String& id, float value) { v.push_back ({ id, value }); return *this; }
     };
 }
@@ -153,6 +164,22 @@ void registerFactoryPresets (st::PresetManager& pm)
             .band (Shape::notch, 120.0f, 0.0f, 12.0f)
             .band (Shape::notch, 180.0f, 0.0f, 12.0f)
             .band (Shape::notch, 240.0f, 0.0f, 12.0f));
+
+    // ------------------------------------------------- Tone of the bands (new ones at the end: sessions know presets by their place)
+    add ("Drum Bus Snap", "Drums",
+         P().band (Shape::bell, 75.0f, 1.0f, 0.9f).tone (35.0f, -35.0f)
+            .band (Shape::bell, 3500.0f, 1.0f, 0.6f).tone (50.0f, -20.0f, Saturation::tape, 40.0f)
+            .band (Shape::highShelf, 10000.0f, 1.0f, 0.71f));
+
+    add ("Bass Growl when Loud", "Bass",
+         P().band (Shape::lowCut, 30.0f, 0.0f, 0.71f, 24)
+            .band (Shape::lowShelf, 90.0f, 1.0f, 0.71f).tone (0.0f, 0.0f, Saturation::tube, 30.0f)
+            .band (Shape::bell, 700.0f, 1.0f, 0.5f).dynamic (0.0f, 2.0f, 120.0f).tone (30.0f, 0.0f, Saturation::solidState, 60.0f, true));
+
+    add ("Vocal Spectral Warmth", "Vocals",
+         P().band (Shape::lowCut, 80.0f, 0.0f, 0.71f, 18)
+            .band (Shape::bell, 320.0f, 0.0f, 0.6f).tone (0.0f, 15.0f, Saturation::tube, 45.0f)
+            .band (Shape::bell, 2800.0f, 0.0f, 0.45f).dynamic (-3.0f, 3.0f, 90.0f).spectral (60.0f).tone (0.0f, 0.0f, Saturation::tape, 50.0f, true));
 }
 
 } // namespace steq

@@ -58,6 +58,8 @@ class IslandButton : public juce::Button, private juce::Timer
 public:
     IslandButton (st::icons::Icon, const juce::String& tooltip = {});
     void setOnColour (juce::Colour c) { onColour = c; repaint(); }
+    /** The section behind it is open: a faint tab. */
+    void setOpen (bool o) { if (std::exchange (open, o) != o) startTimerHz (60); }
     void paintButton (juce::Graphics&, bool over, bool down) override;
     void buttonStateChanged() override { startTimerHz (60); }
     void enablementChanged() override { startTimerHz (60); }
@@ -65,7 +67,8 @@ public:
 private:
     st::icons::Icon icon;
     juce::Colour onColour;
-    st::Animated hover, lit;
+    bool open = false;
+    st::Animated hover, lit, opened;
     void timerCallback() override;
 };
 
@@ -75,23 +78,26 @@ private:
     Along the arch runs the adaptive frequency scale (st::FrequencyScale): frequency, Q (the bracket's two grips), the
     live spectrum while sweeping, a keyboard in notes mode. Under it the gain dial (its outer ring sets the dynamic
     range) and, in 3D mode, depth; the shape and placement tabs at the sides and a quiet row of icons along the bottom
-    (left: band on / off, dynamics, listen, notes; right: previous / next band, split, delete).
+    (left: band on / off, dynamics, tone, listen, notes; right: previous / next band, split, delete).
 
     The dynamics icon widens the island and opens the dynamics section between gain and depth: threshold with its
     automatic switch, attack, release (and density for spectral bands), the trigger range, side chain, audition,
-    spectral and tilt, dynamics on / off and clear. It only opens the section, it never changes the sound.
+    spectral and tilt, dynamics on / off and clear. The tone icon opens another page in the same place: transient, sustain,
+    saturation and its flavour, and whether they follow the dynamics (then with the threshold). Opening a section never
+    changes the sound.
 
     Geometry is written in design units (x from the island's middle, y from the top of the arch) drawn at kScale. The
     editor places the island with its middle over the band and calls advance() every frame. */
 class BandPanel : public juce::Component
 {
 public:
-    BandPanel (StEqProcessor&, int band, int numSelected, bool expanded);
+    enum class Section { none, dynamics, tone };
+    BandPanel (StEqProcessor&, int band, int numSelected, Section);
     ~BandPanel() override;
 
     int getBand() const noexcept { return band; }
-    bool isExpanded() const noexcept { return expanded; }
-    void setExpanded (bool);
+    Section getSection() const noexcept { return section; }
+    void setSection (Section);
 
     static constexpr float kScale = 0.8f;
     static constexpr float halfWidth = 318.0f, shoulder = 24.0f, bodyHeight = 198.0f, cornerRadius = 20.0f;   // design units
@@ -109,7 +115,7 @@ public:
     /** One frame: state, easing, the frequency scale, meters. */
     void advance (double dt);
     st::FrequencyScale& getScale() noexcept { return *scale; }
-    /** The threshold's slider (dynamics section). */
+    /** The threshold's slider (dynamics section, and the tone's while it follows the dynamics). */
     juce::Component& getThresholdMeter() noexcept { return *threshold; }
     /** Listening to this band alone (the headphones icon; released when the island goes away). */
     void setListening (bool);
@@ -127,18 +133,20 @@ public:
 private:
     StEqProcessor& proc;
     const int band, numSelected;
-    bool expanded = false, latchedSolo = false;
+    Section section = Section::none;
+    bool latchedSolo = false;
 
     std::unique_ptr<st::FrequencyScale> scale;
     std::unique_ptr<ShapeButton> shape;
     std::unique_ptr<PlacementButton> placement;
     std::unique_ptr<st::Dropdown> slope;
-    std::unique_ptr<GroupKnob> gain, attack, release, density, depth;
-    std::unique_ptr<juce::Component> threshold, autoBox, triggerButton;
-    std::unique_ptr<juce::Button> gainQButton;
+    std::unique_ptr<GroupKnob> gain, attack, release, density, depth, transient, sustain, drive;
+    std::unique_ptr<juce::Component> threshold, autoBox, triggerButton, flavour;
+    std::unique_ptr<juce::Button> gainQButton, followButton;
 
     IslandButton powerButton { st::icons::Icon::power, "Band on / off (Alt-click the dot)" };
     IslandButton dynamicsButton { st::icons::Icon::dynamics, "Dynamics settings" };
+    IslandButton toneButton { st::icons::Icon::drive, "Tone: transient, sustain and saturation" };
     IslandButton listenButton { st::icons::Icon::headphones, "Listen to this band on its own" };
     IslandButton notesButton { st::icons::Icon::piano, "Notes: shows a keyboard and snaps frequencies to notes (Shift lands between them)" };
     IslandButton prevButton { st::icons::Icon::chevronLeft, "Previous band" }, nextButton { st::icons::Icon::chevronRight, "Next band" };
@@ -152,6 +160,9 @@ private:
     IslandButton auditionButton { st::icons::Icon::headphones, "Hold to hear what triggers the dynamics" };
     IslandButton clearDynButton { st::icons::Icon::trash, "Clear dynamics" };
 
+    // tone section
+    IslandButton clearToneButton { st::icons::Icon::trash, "Clear tone" };
+
     juce::Path outline;
     juce::Image backgroundCache;
     float cacheScale = 0.0f;
@@ -159,8 +170,8 @@ private:
     bool last3d = false, stateKnown = false, showsThreshold = false;
     int lastHoverMask = 0;
 
-    /** Eased 0..1: dynamics section open, spectral controls, 3D mode (depth knob). */
-    st::Animated expAmt, specAmt, depthAmt;
+    /** Eased 0..1: a section open, the tone's instead of the dynamics', spectral controls, a tone that follows, 3D mode (depth knob). */
+    st::Animated expAmt, pageAmt, specAmt, followAmt, depthAmt;
     bool animating = false;
 
     static float halfFor (float open, float deep) noexcept { return halfWidth + open * (38.0f + 49.0f * deep); }
@@ -168,11 +179,16 @@ private:
     float archRadius() const noexcept { const float h = half(); return (h * h + shoulder * shoulder) / (2.0f * shoulder); }
     float gainX() const noexcept;
     float depthX() const noexcept;
-    float sectionX() const noexcept;   // middle of the dynamics section
+    float transientX() const noexcept { return sectionX() - 94.0f + 14.0f * followAmt.current; }   // makes room for the threshold
+    float sustainX() const noexcept { return sectionX() - 26.0f + 4.0f * followAmt.current; }
+    float sectionX() const noexcept;   // middle of the section
     juce::Point<float> toLocal (float x, float y) const noexcept { return { (float) getWidth() * 0.5f + x * kScale, (float) marginTop + y * kScale }; }
     juce::Rectangle<int> box (float centreX, float centreY, float w, float h) const noexcept;
-    bool isDynamic() const;
-    bool hasDynamics() const;   // the shape has a gain to move
+    /** How much of each page is there, and of the threshold both can have. */
+    float dynamicsAlpha() const noexcept { return juce::square (expAmt.current * (1.0f - pageAmt.current)); }
+    float toneAlpha() const noexcept { return juce::square (expAmt.current * pageAmt.current); }
+    float thresholdAlpha() const noexcept { return juce::jmax (dynamicsAlpha(), toneAlpha() * followAmt.current); }
+    juce::Array<int> targets (const juce::String& suffix) const;   // the bands a control of the tone's acts on
     void readState (bool force);
     void buildOutline();
     void addArch (juce::Path&, float halfAngle) const;

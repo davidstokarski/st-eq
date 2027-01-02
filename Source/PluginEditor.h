@@ -21,7 +21,7 @@ public:
 
     steq::EqDisplay& getDisplay() noexcept { return display; }
     steq::BandPanel* getBandPanel() noexcept { return panel.get(); }
-    void openDynamicsPopover() { if (panel != nullptr) panel->setExpanded (true); }
+    void openDynamicsPopover() { if (panel != nullptr) panel->setSection (steq::BandPanel::Section::dynamics); }
     void openMatch() { if (matchPopover == nullptr) toggleMatch(); }
     /** Opens the multiview (every ST plug-in in the session; covers the whole plugin window). */
     void openInstances() { if (multiView == nullptr) toggleInstances(); }

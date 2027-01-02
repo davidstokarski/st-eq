@@ -116,6 +116,8 @@ struct BandParams
     bool hasTone() const noexcept { return used && st::dsp::eq::hasGain (shape) && (tone.shapes() || tone.saturates()); }
     /** The dynamics' threshold, trigger, attack and release open the tone: also without a range, when the band itself isn't dynamic. */
     bool followsDynamics() const noexcept { return tone.followsDynamics && hasTone() && ! dynBypass; }
+    /** The dynamics are set up, switched off or not: there is a range, or the tone follows them. */
+    bool usesDynamics() const noexcept { return used && st::dsp::eq::hasGain (shape) && (std::abs (dynRange) > 0.05f || (tone.followsDynamics && hasTone())); }
     /** Something listens to the band's level: its gain, its tone or both. */
     bool detects() const noexcept { return isDynamic() || followsDynamics(); }
     /** 3D mode with some depth: boosts move back (wider, small room reflections), cuts move to the sides. */

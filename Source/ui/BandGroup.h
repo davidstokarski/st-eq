@@ -14,7 +14,8 @@ public:
     ~BandGroup() { end(); }
 
     /** Who takes part when `suffix` of `band` is edited: the whole selection if the band is in it, else the band alone. Of the
-        others only those the control acts on: with a gain for gain and range, dynamic ones for the rest of the dynamics. */
+        others only those the control acts on: with a gain for gain, range and tone, saturated ones for the drive, dynamic ones
+        for the rest of the dynamics. */
     static juce::Array<int> membersOf (const StEqProcessor&, const juce::Array<int>& selection, int band, const juce::String& suffix);
 
     /** A threshold starts where it is now, also on automatic, and the first move makes it a manual one. */
