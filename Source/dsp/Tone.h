@@ -74,6 +74,24 @@ private:
         /** beside (or null): the band around a shelf's corner, which makes a gain on `out` a shelf without a dip. */
         void run (Region, const float* const* in, float* const* out, float* const* beside, int channels, int n) noexcept;
     };
+    /** Brings a driven sound back to the level it came in with, by the energies of both over about the last 30 ms. How much gain that
+        takes depends on the level: loud sound needs up to all of the drive back, quiet sound none. Three poles in a row forget a
+        loud part within 0.15 s, yet a bass note's own waves leave the gain alone; where the level moves all at once they go along
+        at once. Hits that ring out find the gain a little late all the same: what that comes to over about a second is the trim.
+        It works in pieces of its own length (a third of a millisecond), whatever blocks the host sends. */
+    struct LevelMatch
+    {
+        using Recent = std::array<float, 3>;
+        using Pair = std::array<float, 2>;                     // a value per channel
+        float gain = 1.0f, step = 0.0f, trim = 1.0f;           // now; what it gains per sample
+        int left = 0;                                          // samples (oversampled) until the piece is over
+        float sumIn = 0.0f;                                    // energies and means of this piece: in, driven, and with the gain
+        Pair sumOut {}, sumMean {}, sumMade {}, sumMadeMean {};
+        Recent in {};
+        std::array<Recent, 2> out {}, mean {};
+        float longIn = 0.0f;
+        Pair longOut {}, longMean {};
+    };
     struct Voice
     {
         Setup wanted;
@@ -88,19 +106,23 @@ private:
         float transient = 0.0f, sustain = 0.0f, drive = 0.0f;
         std::array<st::dsp::analog::Colour, 2> parts;
         std::array<st::dsp::analog::QuietColour, 2> quiet;
-        float energyIn = 0.0f, makeup = 1.0f, lastAmount = 0.0f, heldAmount = 0.0f;
-        std::array<float, 2> energyOut {}, mean {};
+        float lastAmount = 0.0f, heldAmount = 0.0f;
+        LevelMatch match;
         std::unique_ptr<st::dsp::Oversampler> up;             // of an extracted signal
     };
 
     std::array<Voice, kMaxBands> voices;
     double fs = 48000.0;
     int numCh = 2, factorIndex = 0, latency = 0, spectralLate = 0, tail = 0;
-    float gateStep = 0.002f, slowPole = 0.0017f;
-    /** How far settings and the level match get in a sub-block: a whole one, and the shorter one at the end of a host's block. */
-    struct Glides { float settings = 0.05f, makeup = 0.2f; } whole, rest;
+    float gateStep = 0.002f;
+    /** How far settings get in a sub-block: a whole one, and the shorter one at the end of a host's block. */
+    float whole = 0.05f, rest = 0.05f;
     int restLength = 0;
-    Glides glidesFor (int samples) const noexcept;
+    float glideFor (int samples) const noexcept;
+    int matchPiece = 16;                                       // samples (oversampled) of a LevelMatch's piece
+    float matchLevel = 0.03f, matchLong = 0.001f, matchUp = 0.5f, matchDown = 0.1f;
+    /** driven -> driven at the level of `still`, less `still`. most: the gain that undoes the drive. */
+    void matchLevels (LevelMatch&, float* const* driven, const float* const* still, int channels, float most, int n) const noexcept;
     bool starting = true;
     st::dsp::Oversampler oversampler;
     st::dsp::DelayLine delay, amountDelay;

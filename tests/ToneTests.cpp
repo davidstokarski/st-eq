@@ -376,6 +376,79 @@ static void testSaturation()
     for (auto f : std::array<size_t, 3> { 0, 1, 3 }) check (harmonics[2][1] > harmonics[f][1], "tape has the strongest third");
 }
 
+/** The level match where the level moves: a quiet part behind a loud one is not raised for long and doesn't sink later, a hit keeps its
+    attack, a bass note gets no more harmonics than the curve gives it. */
+static void testToneLevel()
+{
+    std::cout << "Tone: the level of a saturated band when the sound gets quieter and louder\n";
+    const double fs = 48000.0;
+    auto with = [&] (Saturation s, float drive, const std::vector<float>& x, int block = 512)
+    {
+        Plugin a;
+        a.add (Shape::flatTilt, 1000.0f);
+        a.band (0, "sat", (float) (int) s);
+        a.band (0, "sat_drive", drive);
+        return a.play (stereo (x), block)[0];
+    };
+    auto level = [&] (const std::vector<float>& x, double from, double seconds = 0.02)     // without the direct current, which leaves slowly
+    {
+        const std::vector<float> part (x.begin() + (int) (from * fs), x.begin() + (int) ((from + seconds) * fs));
+        return std::sqrt (std::max (0.0, rms (part) * rms (part) - mean (part) * mean (part)));
+    };
+    for (auto s : kFlavours)
+        for (float drive : { 20.0f, 40.0f, 100.0f })
+            for (double by : { -10.0, -20.0, -40.0, 10.0, 20.0, 40.0 })
+            {
+                const double before = by < 0.0 ? 0.5 : 0.5 * std::pow (10.0, -by / 20.0), after = before * std::pow (10.0, by / 20.0);
+                auto x = sine (200.0, 1.0, fs, 4.0)[0];
+                for (size_t i = 0; i < x.size(); ++i) x[i] *= (float) (i < 48000 ? before : after);
+                const auto y = with (s, drive, x);
+                auto raised = [&] (double at) { return toDb (level (y, 1.0 + at) / level (x, 1.0 + at)); };
+                double later = 0.0;
+                for (double at = 0.2; at < 2.9; at += 0.1) later = std::max (later, std::abs (raised (at)));
+                const auto what = name (s) + " at " + num (drive, 0) + " %, " + (by < 0.0 ? "" : "+") + num (by, 0) + " dB";
+                check (later < 0.4, what + ": right after 0.2 s and ever after (" + num (later, 2) + " dB)");
+                if (juce::exactlyEqual (by, -20.0) && drive < 50.0f) check (raised (0.1) < 2.0, what + ": nearly so after 0.1 s (" + num (raised (0.1), 2) + " dB)");
+                if (by > 0.0) check (std::abs (raised (0.05)) < 1.5, what + ": louder, it is there at once (" + num (raised (0.05), 2) + " dB)");
+            }
+    // a steady bass note: the gain stands still, so that its harmonics are those of the curve with one gain for all of it
+    using Kind = st::dsp::analog::Colour::Kind;
+    const Kind kinds[] = { Kind::solid, Kind::tube, Kind::tape, Kind::diode };
+    const float starts[] = { 0.0f, 0.0f, -3.0f, 2.0f };
+    for (size_t f = 0; f < kFlavours.size(); ++f)
+        for (float drive : { 20.0f, 40.0f, 100.0f })
+        {
+            const auto x = sine (50.0, 0.5, fs, 3.0)[0], y = with (kFlavours[f], drive, x);
+            auto hot = x, quiet = x;
+            st::dsp::analog::Colour curve;
+            st::dsp::analog::QuietColour plain;
+            curve.prepare (fs);
+            curve.reset (kinds[f]);
+            plain.prepare (fs);
+            plain.reset();
+            const float g = st::dsp::dbToGain (starts[f] + ToneStage::kMaxDriveDb * 0.01f * drive);
+            for (auto& v : hot) v *= g;
+            curve.process (kinds[f], hot.data(), (int) hot.size());
+            plain.process (kinds[f], quiet.data(), (int) quiet.size());
+            const double gain = level (quiet, 2.0, 1.0) / level (hot, 2.0, 1.0);
+            double most = 0.0;
+            for (int h = 2; h <= 7; ++h)
+                if (const double own = gain * toneLevel (hot, 50.0 * h, fs, 1.0); own > 1.0e-3) most = std::max (most, std::abs (toDb (toneLevel (y, 50.0 * h, fs, 1.0) / own)));
+            const double change = toDb (level (y, 2.0, 1.0) / level (x, 2.0, 1.0));
+            check (std::abs (change) < 0.1 && most < 0.3, name (kFlavours[f]) + " at " + num (drive, 0) + " %: a bass note keeps its level (" + num (change, 2) + " dB) and has the curve's harmonics (" + num (most, 2) + " dB)");
+        }
+    // hits: neither the attack gives way nor is the tail raised
+    for (auto s : kFlavours)
+    {
+        auto x = sine (80.0, 0.5, fs, 3.0)[0];
+        for (size_t i = 0; i < x.size(); ++i) x[i] *= (float) std::exp (-std::fmod ((double) i / fs, 0.5) / 0.1);
+        const auto y = with (s, 40.0f, x);
+        const double attack = toDb (level (y, 2.0, 0.0125) / level (x, 2.0, 0.0125)), tail = toDb (level (y, 2.25, 0.2) / level (x, 2.25, 0.2));
+        check (std::abs (attack) < 1.5 && std::abs (tail) < 1.0, name (s) + ": a hit keeps its attack (" + num (attack, 2) + " dB) and its tail (" + num (tail, 2) + ")");
+        for (int block : { 1, 33 }) { const double d = toDb (peak (minus (with (s, 40.0f, x, block), y))); check (d < -70.0, name (s) + ", blocks of " + juce::String (block) + ": the same hits (" + num (d) + " dB)"); }
+    }
+}
+
 /** Attack and tail of hits, by band, in every mode; the next band and steady sound stay. */
 static void testTransient()
 {
@@ -954,7 +1027,7 @@ int runToneTests (const juce::StringArray& only, int& numChecks);
 int runToneTests (const juce::StringArray& only, int& numChecks)
 {
     const std::pair<const char*, void (*)()> parts[] = {
-        { "toneneutral", testNeutral }, { "tonelatency", testToneLatency }, { "toneplacement", testTonePlacement }, { "saturation", testSaturation },
+        { "toneneutral", testNeutral }, { "tonelatency", testToneLatency }, { "toneplacement", testTonePlacement }, { "saturation", testSaturation }, { "tonelevel", testToneLevel },
         { "transient", testTransient }, { "tonedynamics", testFollowing }, { "tonespectral", testSpectralTone }, { "tonesolo", testToneSolo },
         { "toneclicks", testToneClicks }, { "toneblocks", testToneBlocks }, { "tonethreads", testToneThreads }, { "tonerecovers", testToneRecovers }, { "tonestress", testToneStress }, { "toneparams", testToneParameters }, { "tonepresets", testTonePresets }, { "tonecpu", testToneCpu }
     };

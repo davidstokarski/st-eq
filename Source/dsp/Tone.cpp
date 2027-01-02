@@ -89,8 +89,14 @@ void ToneStage::prepare (double sampleRate, int maxBlock, int channels, int inde
 
     restLength = 0;
     gateStep = (float) (1.0 / (0.01 * fs));
-    slowPole = (float) (1.0 / (0.4 * fs));
-    whole = glidesFor (kSubBlock);
+    whole = glideFor (kSubBlock);
+    const int piece = juce::jmax (4, juce::roundToInt (fs / 3000.0));
+    auto within = [this, piece] (double seconds) { return (float) (1.0 - std::exp (-piece / (seconds * fs))); };
+    matchPiece = piece << factorIndex;
+    matchLevel = within (0.01);
+    matchLong = within (0.4);
+    matchUp = within (0.0005);
+    matchDown = within (0.003);
     for (auto& v : voices)
     {
         v.shaper.prepare (fs);
@@ -107,10 +113,7 @@ void ToneStage::prepare (double sampleRate, int maxBlock, int channels, int inde
     reset();
 }
 
-ToneStage::Glides ToneStage::glidesFor (int n) const noexcept
-{
-    return { (float) (1.0 - std::exp (-n / (0.01 * fs))), (float) (1.0 - std::exp (-n / (0.003 * fs))) };
-}
+float ToneStage::glideFor (int n) const noexcept { return (float) (1.0 - std::exp (-n / (0.01 * fs))); }
 
 void ToneStage::reset() noexcept
 {
@@ -251,6 +254,84 @@ void ToneStage::runShape (Voice& v, const float* const* y, const float* const* e
     addBack (now.place, pr, numCh, sum, n);
 }
 
+void ToneStage::matchLevels (LevelMatch& match, float* const* driven, const float* const* still, int nc, float most, int n) const noexcept
+{
+    for (int pos = 0; pos < n;)
+    {
+        if (match.left == 0) match.left = matchPiece;
+        const int k = juce::jmin (n - pos, match.left);
+        for (int c = 0; c < nc; ++c)
+        {
+            float* h = driven[c] + pos;
+            const float* q = still[c] + pos;
+            const float g = match.gain, step = match.step;
+            Float4 in4 = four (0.0f), out4 = in4, mean4 = in4, made4 = in4, madeMean4 = in4, g4 = four (g) + four (step) * Float4 { 1.0f, 2.0f, 3.0f, 4.0f };
+            int i = 0;
+            for (; i + 4 <= k; i += 4)
+            {
+                const Float4 x = load4 (q + i), y = load4 (h + i), made = g4 * y;
+                in4 += x * x;
+                out4 += y * y;
+                mean4 += y;
+                made4 += made * made;
+                madeMean4 += made;
+                store4 (h + i, made - x);
+                g4 += four (4.0f * step);
+            }
+            float in = sum (in4), out = sum (out4), mean = sum (mean4), made = sum (made4), madeMean = sum (madeMean4);
+            for (; i < k; ++i)
+            {
+                const float y = (g + step * (float) (i + 1)) * h[i];
+                in += q[i] * q[i];
+                out += h[i] * h[i];
+                mean += h[i];
+                made += y * y;
+                madeMean += y;
+                h[i] = y - q[i];
+            }
+            match.sumIn += in;
+            match.sumOut[(size_t) c] += out;
+            match.sumMean[(size_t) c] += mean;
+            match.sumMade[(size_t) c] += made;
+            match.sumMadeMean[(size_t) c] += madeMean;
+        }
+        match.gain += match.step * (float) k;
+        pos += k;
+        if ((match.left -= k) > 0) continue;
+
+        // a piece is over: what is louder than +40 dBFS (or endless) is no sound to go by
+        const float share = 1.0f / (float) matchPiece;
+        if ((match.sumIn + match.sumOut[0] + match.sumOut[1]) * share < 1.0e4f)
+        {
+            auto add = [this, share] (LevelMatch::Recent& r, float x) { x *= share; for (auto& v : r) x = v += matchLevel * (x - v); };
+            add (match.in, match.sumIn);
+            for (size_t c = 0; c < 2; ++c) { add (match.out[c], match.sumOut[c]); add (match.mean[c], match.sumMean[c]); }
+            match.longIn += matchLong * (match.sumIn * share - match.longIn);
+            for (size_t c = 0; c < 2; ++c)
+            {
+                match.longOut[c] += matchLong * (match.sumMade[c] * share / (match.trim * match.trim) - match.longOut[c]);
+                match.longMean[c] += matchLong * (match.sumMadeMean[c] * share / match.trim - match.longMean[c]);
+            }
+            if (match.in[0] > 2.0f * match.in[2] || match.in[0] < 0.5f * match.in[2])     // (a low note's own waves come to less)
+                for (auto* r : { &match.in, &match.out[0], &match.out[1] }) r->fill ((*r)[0]);
+        }
+        float out = 0.0f, longOut = 0.0f;
+        for (size_t c = 0; c < 2; ++c)
+        {
+            out += juce::jmax (0.0f, match.out[c][2] - match.mean[c][2] * match.mean[c][2]);      // (an uneven curve's direct current is no loudness)
+            longOut += juce::jmax (0.0f, match.longOut[c] - match.longMean[c] * match.longMean[c]);
+        }
+        constexpr float nothing = 1.0e-9f;
+        float goal = juce::jlimit (1.0f, juce::jmax (1.0f, most), std::sqrt ((match.in[2] + nothing) / (out + nothing)));
+        const float off = juce::jlimit (0.7f, 1.4f, std::sqrt ((match.longIn + nothing) / (longOut + nothing)));
+        match.trim = 1.0f + (off - 1.0f) * (1.0f - 1.0f / goal);                                  // (where there is little gain, little can be off)
+        goal *= match.trim;
+        match.step = (goal > match.gain ? matchUp : matchDown) * (goal - match.gain) * share;
+        match.sumIn = 0.0f;
+        match.sumOut = match.sumMean = match.sumMade = match.sumMadeMean = {};
+    }
+}
+
 /** Saturation for a sub-block, at the oversampled rate. in: y, or the extracted signal. open: how far it counts, per sample at
     the host's rate, gains included. */
 void ToneStage::runColour (Voice& v, const float* const* in, const float* open, float drive0, int pos, int n) noexcept
@@ -276,51 +357,16 @@ void ToneStage::runColour (Voice& v, const float* const* in, const float* open, 
     const float gs = (g1 - g0) / (float) m;
     for (int i = 0; i < m; ++i) gain[i] = g0 + gs * (float) (i + 1);
     const auto kind = kindOf (now.saturation);
-    const float a = juce::jmin (1.0f, slowPole * (float) n), share = 1.0f / (float) m;
-    float sumIn = 0.0f, out = 0.0f, sumOut[2] {}, meanOut[2] {};
     for (int c = 0; c < nc; ++c)
     {
         juce::FloatVectorOperations::multiply (hot[c], still[c], gain, m);
         v.parts[(size_t) c].process (kind, hot[c], m);
         v.quiet[(size_t) c].process (kind, still[c], m);
-        Float4 in2 = four (0.0f), out2 = in2, out1 = in2;
-        int i = 0;
-        for (; i + 4 <= m; i += 4)
-        {
-            const Float4 q = load4 (still[c] + i), h = load4 (hot[c] + i) / load4 (gain + i);
-            store4 (hot[c] + i, h);
-            in2 += q * q;
-            out2 += h * h;
-            out1 += h;
-        }
-        float i2 = sum (in2), o2 = sum (out2), o1 = sum (out1);
-        for (; i < m; ++i)
-        {
-            const float q = still[c][i], h = hot[c][i] /= gain[i];
-            i2 += q * q; o2 += h * h; o1 += h;
-        }
-        sumIn += i2 * share;
-        sumOut[c] = o2 * share;
-        meanOut[c] = o1 * share;
+        for (int i = 0; i < m; ++i) hot[c][i] /= gain[i];
     }
-    const bool sane = sumIn < 1.0e4f && sumOut[0] + sumOut[1] < 1.0e4f;     // what is louder than +40 dBFS (or endless) is no sound to go by
+    matchLevels (v.match, ph, ps, nc, g1, m);
     for (int c = 0; c < nc; ++c)
-    {
-        auto& e = v.energyOut[(size_t) c];
-        auto& mean = v.mean[(size_t) c];
-        if (sane) { e += a * (sumOut[c] - e); mean += a * (meanOut[c] - mean); }
-        out += juce::jmax (0.0f, e - mean * mean);   // (an uneven curve's direct current is no loudness)
-    }
-
-    // brought back to the level it came in with: more drive is denser, not quieter
-    constexpr float nothing = 1.0e-9f;
-    if (sane) v.energyIn += a * (sumIn - v.energyIn);
-    const float goal = juce::jlimit (1.0f, juce::jmax (1.0f, g1), std::sqrt ((v.energyIn + nothing) / (out + nothing)));
-    const float m0 = v.makeup, ms = (n == kSubBlock ? whole : rest).makeup * (goal - m0) / (float) m;
-    v.makeup = m0 + ms * (float) m;
-    for (int c = 0; c < nc; ++c)
-        for (int i = 0; i < m; ++i)
-            hot[c][i] = ((m0 + ms * (float) (i + 1)) * hot[c][i] - still[c][i]) * open[i >> factorIndex];
+        for (int i = 0; i < m; ++i) hot[c][i] *= open[i >> factorIndex];
     float* const sum[2] = { sumHigh.getWritePointer (0, pos * f), sumHigh.getWritePointer (1, pos * f) };
     addBack (now.place, ph, numCh, sum, m);
 }
@@ -347,7 +393,7 @@ void ToneStage::runVoice (Voice& v, const float* amount, const float* const* y, 
         const float logFreq = std::log2 (v.freq), logQ = std::log2 (v.q);
         const bool moves = ! (juce::exactlyEqual (logFreq, v.logFreq) && juce::exactlyEqual (logQ, v.logQ));
         float drive0 = v.drive;
-        const float glide = (k == kSubBlock ? whole : rest).settings;
+        const float glide = k == kSubBlock ? whole : rest;
         auto go = [glide] (float& x, float to) noexcept { x = std::abs (to - x) < 1.0e-4f ? to : x + glide * (to - x); };
         if (! v.shape.runs() && ! v.colour.runs())
         {
@@ -395,9 +441,7 @@ void ToneStage::runVoice (Voice& v, const float* amount, const float* const* y, 
             v.colourFilter.design (hz, q, fs * f, false);
             for (auto& p : v.parts) p.reset (kindOf (setup.saturation));
             for (auto& p : v.quiet) p.reset();
-            v.energyOut = v.mean = {};
-            v.energyIn = 0.0f;
-            v.makeup = 1.0f;
+            v.match = {};
         });
         if (v.colour.runs() || colour0 > 0.0f)
         {
@@ -414,7 +458,7 @@ void ToneStage::runVoice (Voice& v, const float* amount, const float* const* y, 
 bool ToneStage::process (float* const* io, int nc, const float* const* extracted, int solo, int n) noexcept
 {
     bool shaping = false, colouring = false, following = false;
-    if (const int last = n % kSubBlock; last != 0 && last != restLength) { rest = glidesFor (last); restLength = last; }
+    if (const int last = n % kSubBlock; last != 0 && last != restLength) { rest = glideFor (last); restLength = last; }
     for (size_t b = 0; b < voices.size(); ++b)
     {
         auto& v = voices[b];

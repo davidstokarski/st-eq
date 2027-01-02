@@ -41,7 +41,8 @@ Plugin-specific notes:
   `isDynamic()` keeps meaning the gain, `detects()` is either (the meters run then, `BandMeter::amount` says how far it is open).
   A spectral band that follows gets its loud bins as sound of their own (`SpectralDynamics::getExtracted`), otherwise it is
   treated like any other. `b<n>_sat` other than Off on a used band is part of the layout (`anySaturatedBand`): in Natural and
-  Linear Phase it means oversampling and latency. The drive must never be, or dragging it would interrupt the sound. Any stage
+  Linear Phase it means oversampling and latency. The drive must never be, or dragging it would interrupt the sound. The drive
+  keeps the level (`ToneStage::LevelMatch`): the gain follows the energies within ~0.1 s, since quiet sound needs none of it. Any stage
   with latency behind the EQ belongs in `Engine::getLatencySamples()`; the bypass and the raw dry copy follow from it.
   Tests: `tests/ToneTests.cpp` (parts `tone...`, `saturation`, `transient`), the island's page: `--only tonepage`.
 - New factory presets go to the end of the list, whatever their category: sessions remember a preset by its place as well.
