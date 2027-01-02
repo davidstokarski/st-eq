@@ -29,9 +29,10 @@ struct AnalyzerSettings
     rubber band, sketch stroke, spectrum-grab peaks and the output meter on the right edge.
 
     Interaction: double-click / drag the curve to create bands, drag dots (Shift fine,
-    Cmd = Q, Alt constrains), wheel = Q (cut slopes step), Alt+wheel = dynamic range, Cmd+wheel = gain, wheel over a handle = its value,
+    Cmd = Q alone, Alt constrains), wheel = Q (cut slopes step), Alt+wheel = dynamic range, Cmd+wheel = gain, wheel over a handle = its value,
     Alt-click = bypass, Shift-Cmd-click = invert the gain, rubber-band and Cmd/Shift-click selection, right-click menus, Delete removes,
-    Cmd-C / Cmd-V copy and paste, double-click a dot to type a frequency (Tab: gain, Q).
+    Cmd-C / Cmd-V copy and paste, double-click a dot to type a frequency (Tab: gain, Q). The handles of the range, the trigger and the
+    depth answer like a knob: double-click types, Cmd / Alt-click resets, right-click opens the parameter's menu.
 
     3D mode (the instance's mode_3d parameter, on by default): every band also has a depth. Views (buttons top
     right, kept in uiState "view3d", Front by default; compact strips follow the instance): 3D (a raised, turned
@@ -135,8 +136,9 @@ public:
     /** Parameter display of `band`: bounds of "freq", "gain", "q", "range", "threshold", "shape", "bypass", "solo" or "remove"
         (tests / tooling). */
     juce::Rectangle<float> getReadoutPart (int band, const juce::String& part) const;
-    /** The band whose parameter display is open, -1 = none. That of a selected band stays until a press elsewhere, another dot or
-        Escape; that of a band only pointed at goes a moment after the pointer. */
+    /** The band whose parameter display is open, -1 = none. That of a selected band stays until a press elsewhere, on another dot or
+        Escape: another dot only pointed at shows its own as long as it is, then this one is back. Without a selected one, that of a band
+        pointed at goes a moment after the pointer. */
     int getReadoutBand() const noexcept { return readoutBand; }
     /** Closes it (a press somewhere else in the window). */
     void closeReadout();
@@ -180,6 +182,10 @@ private:
     int rangeIndex = 2;              // fixed range choice
     bool autoRange = true, rangeReady = false;
     float displayRange = 12.0f, rangeTarget = 12.0f;
+    int dragLead = -1;                            // the band whose dot was taken...
+    float leadQ = 1.0f;                           // ...its Q then...
+    bool dragsQ = false;                          // ...and whether with Cmd: Q alone, and the selection stays as it is
+    juce::Point<float> dragWay, dragMove, dragQ;  // the pointer's way, and its parts for the dot and for Q
     float dragDbAccum = 0.0f, lastDragY = 0.0f;   // band drags accumulate dB step by step (stable while the scale moves)
     juce::Point<float> lastDragPos;               // 3D view: the previous drag point (dB steps on the band's plane)
     st::PointerTrail trail;                       // the way of the pointer in a drag, its fine part shortened
@@ -238,7 +244,7 @@ private:
     juce::Point<float> mousePos { -100.0f, -100.0f };
     bool mouseInside = false;
 
-    enum class Drag { none, bands, dynRange, rubber, sketch, pendingCurve, pendingGrab, triggerLo, triggerHi, value, solo, depth, orbit };
+    enum class Drag { none, bands, pendingQ, dynRange, rubber, sketch, pendingCurve, pendingGrab, triggerLo, triggerHi, value, solo, depth, orbit };
 
     // --- parameter display (next to a dot): live values you can drag / wheel / double-click, and quick buttons (shape,
     //     bypass, solo: click and hold, drag to move the band while listening, delete). It follows its dot, but stands still
@@ -267,7 +273,13 @@ private:
     static int dynamicLines (const BandParams& p) noexcept { return p.isDynamic() ? 2 : p.detects() ? 1 : 0; }
     double readoutLeaving = 0.0;                   // seconds left once nothing keeps it
     st::Animated readoutAlpha;
+    int readoutHome = -1;                          // the selected band whose it is: back there once another dot is left
+    int readoutAsked = -1;                         // a dot on the way into the box: its own opens if the pointer rests on it
+    juce::Point<float> readoutAskedAt;
+    double readoutAsking = 0.0;
     void openReadout (int band);
+    int homeOfReadout();
+    void leaveReadout();
     bool advanceReadout (double dt);
     Part hoverPart = Part::none, valuePart = Part::none;
     float valueStart = 0.0f, valueStart2 = 0.0f;
@@ -278,8 +290,13 @@ private:
         the bands of a dot, whose value the modifiers pick. Looked up where a turn begins: most of it moves away as it is turned. */
     struct Turned { int band = -1; juce::String suffix; juce::Array<int> bands; } turned;
     Turned turnedAt (juce::Point<float>) const;
+    Turned handleAt (juce::Point<float>) const;    // of a range, a trigger or a depth; band -1 = none
+    void showHandleMenu (const Turned&, juce::Point<float>);
+    void typeHandle (const Turned&, juce::Point<float>);
+    st::ValueEntry handleEntry;
+    bool justReset = false;                        // by this click or the one before: two quick ones are no double-click
     void newStep (const juce::String& name);
-    void resetValue (Part);
+    void resetValue (int band, const juce::String& suffix);
     juce::Array<int> groupFor (int band, const juce::String& suffix) const { return BandGroup::membersOf (proc, selection, band, suffix); }
     int lastSoloBand = -1;
     Drag drag = Drag::none;
@@ -290,6 +307,7 @@ private:
     juce::Array<int> rubberBase;
     bool axisLocked = false, lockHorizontal = true;
     int pendingAltClick = -1;          // band to bypass if an Alt-click ends without a drag
+    int pendingCmdClick = -1;          // band to select or deselect if a Cmd-click does (Drag::pendingQ until then)
     juce::ModifierKeys pendingMods;
     float pendingGrabHz = 0.0f;
     std::vector<juce::Point<float>> sketchPoints;
@@ -372,7 +390,8 @@ private:
     // --- helpers -----------------------------------------------------------------------------------
     float analyzerY (float db) const noexcept;
     float dotDb (const BandParams&) const noexcept;          // display dB of the band's dot
-    void applyVertical (int band, const BandParams& start, float dDb);   // vertical drag by dDb (display dB)
+    /** Vertical drag by dDb (display dB) of a dot that stands on a gain or a curve, by dy pixels where up and down is Q. Returns Q. */
+    float applyVertical (int band, const BandParams& start, float dDb, float dy);
     float curveYAt (float x) const;
     int bandAt (juce::Point<float>) const;
     int dynHandleAt (juce::Point<float>) const;
@@ -417,7 +436,7 @@ private:
     int createBandAt (juce::Point<float>, bool fromCurveDrag, juce::ModifierKeys);   // Alt: dynamic, with Shift: spectral
     float snapToNote (float hz) const noexcept;
     Shape shapeForPosition (juce::Point<float>, bool fromCurveDrag) const;
-    void beginBandDrag (const juce::MouseEvent&);
+    void beginBandDrag (const juce::MouseEvent&, const juce::Array<int>& which, int lead, bool onlyQ = false);
     void applyBandDrag (const juce::MouseEvent&);
     void endGestures();
     bool holdsItsBands() const;

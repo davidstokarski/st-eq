@@ -23,7 +23,7 @@ void EqDisplay::setView (View v)
 {
     proc.uiState.setProperty ("view3d", (int) v, nullptr);
     if (v != View::front && sketchMode) setSketchMode (false);
-    readoutBand = hoverBand = hoverDepthBand = -1;
+    readoutBand = readoutHome = readoutAsked = hoverBand = hoverDepthBand = -1;
     hoverPart = Part::none;
     gridDirty = true;
     dropCurveLayer();

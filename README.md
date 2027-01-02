@@ -62,10 +62,11 @@ or copy `ST EQ.vst3` to `~/.vst3/`.
   per track with its name and colour and each ST plug-in on it as a module side by side (ST EQ first, then ST Sat...),
   all editable from here; the row under the mouse grows; zoom, search, pinning, a track list that shows what's in
   view; EQ modules of tracks that collide with this one glow red
-- **Collisions**: where this track and the others are loud at the same frequencies the analyser turns red
+- **Collisions**: where this track and another one with an ST EQ are loud at the same frequencies the analyser turns red
 - **Parameter display**: hover a dot for live values (drag, wheel or double-click them; a dynamic band has its range and
   threshold there, too) and quick buttons — shape, bypass, delete, and headphones: click and hold to solo the band, drag
-  while listening to move it. A selected band's display stays open until you press elsewhere
+  while listening to move it. A selected band's display stays open until you press elsewhere: another dot shows its own only as
+  long as you point at it
 - **Several bands at once**: gain, Q, range, threshold, attack, release and tone of all selected bands move together, whichever
   way you change them (island, parameter display, range handle, wheel); each keeps its distance to the others. The switches in
   the dynamics and tone sections act on all of them, too
@@ -81,20 +82,24 @@ or copy `ST EQ.vst3` to `~/.vst3/`.
   there's room; or pick 3 / 6 / 12 / 30 dB, which grow as well when a band would leave the view
 - Free window size: dragging the window gives the display more room while the band island keeps its size; Settings >
   Interface Size scales everything
-- Presets, A/B, undo / redo, copy / paste bands, native menus
+- Presets, A/B (both leave the bypass as it is), undo / redo, copy / paste bands, native menus
 
 ## Mouse and keys
+
+Cmd is Ctrl on Windows and Linux, and Alt is the Option key of a Mac.
 
 | Action | Gesture |
 |---|---|
 | Create a band | double-click the display (far left / right = cuts, next to them = shelves, below the range = notch), or drag the curve (ends = shelves) |
 | Move / gain | drag a dot (Shift = fine, Alt = lock axis); multiple selected bands move together |
-| Q | drag the ends of the bracket on the island's scale, mouse wheel over a dot (cut filters: slope steps), Cmd-drag |
+| Q | drag the ends of the bracket on the island's scale, mouse wheel over a dot (cut filters: slope steps), or Cmd-drag a dot up or down (the selection stays as it is) |
 | Frequency | drag the island's scale like a tape, or scroll on it (Shift = fine, and between notes); double-click to type |
 | Gain by wheel | Cmd + wheel over a dot; with Alt the range goes the other way |
 | Dynamic range | Alt + wheel, drag the range handle or scroll on it, or drag the ring around Gain |
-| Threshold | drag the meter in the dynamics section (also in the tone section while *Dynamic* is on) or scroll on it; double-click to type, Cmd-click = automatic |
-| Invert the gain | Shift-Cmd-click a dot (Shift-Ctrl on Windows and Linux); all selected bands if it is one of them |
+| Range, trigger and depth handles | double-click to type, Cmd-click (or Alt-click) to reset, right-click for the parameter's menu |
+| Threshold | drag the meter in the dynamics section (also in the tone section while *Dynamic* is on) or scroll on it; double-click to type, Cmd-click = automatic, right-click for its menu |
+| Shape / stereo placement | click the island's tabs for the list or scroll on them; right-click for the parameter's menu |
+| Invert the gain | Shift-Cmd-click a dot; all selected bands if it is one of them |
 | Fine | hold Shift, for every drag and for the wheel |
 | Select | click, Cmd-click to add, Shift-click for a range, drag a rectangle; Cmd-A all |
 | Bypass / shape / slope | Alt-click / Cmd-Alt-click / Alt-Shift-click a dot |

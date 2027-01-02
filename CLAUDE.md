@@ -88,7 +88,13 @@ Plugin-specific notes:
 - The wheel in the display keeps what its turn began on (`EqDisplay::turned`, asked from `st::WheelTurn::goesOn`): the dot or handle
   moves away from under the pointer. Nothing in the island may move under it either. Test: `--only wheel`.
 - The display's small box (`readout...` in EqDisplay) keeps its own place: it holds still under the pointer, goes back
-  beside its dot otherwise, and stays for a selected band. It is painted over the stored pictures: `repaint()` is enough.
+  beside its dot otherwise, and stays for a selected band (`readoutHome`): another dot has its own only while it, or the way into its
+  box, is pointed at. A dot on the way from a dot to its box opens its own only where the pointer rests on it (`readoutAsked`).
+  It is painted over the stored pictures: `repaint()` is enough.
+- Cmd on a dot decides by the first move (`Drag::pendingQ`): none = selects on release, one = a drag of Q alone that leaves the
+  selection. Cmd pressed during a drag turns up and down into Q from there on (`dragMove` / `dragQ`).
+- The handles of range, trigger and depth are `handleAt`: wheel, typing, reset and the parameter's menu are the same code for all.
+- Phase mode, resolution and the saturation's flavour change the latency: the wheel leaves them alone. Bypass is in `keepParameters`.
 - A drag in the display ends by itself when one of its bands goes (undo, a preset, the host) or the window closes
   (`EqDisplay::letGo`). Test: `--only interrupted`.
 - EQ scale: `rangeGoal()` is what has to fit. A chosen range is the least that is shown; the grown value is never saved.

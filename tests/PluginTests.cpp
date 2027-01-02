@@ -8,6 +8,8 @@
 #include <st_shell/testing/st_window.h>
 #if JUCE_MAC
  #include <AudioToolbox/AudioToolbox.h>
+ #include <objc/message.h>
+ #include <objc/runtime.h>
  #pragma clang diagnostic ignored "-Wnullable-to-nonnull-conversion"   // AudioToolbox C API in tests
 #endif
 
@@ -705,6 +707,38 @@ static void testDepth (StEqProcessor& p)
     clearBands (p);
 }
 
+/** Bypass is the user's: presets and A/B leave it as it is, a session brings it back. */
+static void testBypassKept()
+{
+    std::cout << "Bypass stays with presets and A/B\n";
+    auto proc = std::make_unique<StEqProcessor>();
+    auto& p = *proc;
+    for (bool on : { true, false })
+    {
+        const juce::String what = on ? "on" : "off";
+        // a user preset and the other slot have it the other way round
+        p.presets.loadPreset (0);
+        setParam (p, ids::bypass, on ? 0.0f : 1.0f);
+        check (! p.presets.isModified(), "bypass does not modify a preset");
+        p.ab.copyActiveToOther();
+        p.addBand (Shape::bell, 1000.0f, 3.0f, 1.0f);
+        juce::XmlElement preset ("STPreset");
+        preset.addChildElement (p.apvts.copyState().createXml().release());
+        const juce::TemporaryFile file (juce::String (".stpreset"));
+        check (preset.writeTo (file.getFile()), "a user preset is saved");
+        setParam (p, ids::bypass, on ? 1.0f : 0.0f);
+        p.presets.loadPreset (1);
+        check (p.refs.bypass.getBool() == on && p.getNumUsedBands() != 1, "bypass stays " + what + " with a factory preset");
+        check (p.presets.loadPresetFile (file.getFile()) && p.refs.bypass.getBool() == on && p.getNumUsedBands() == 1, "... and with a user preset");
+        for (int i = 0; i < 2; ++i) { p.ab.toggle(); check (p.refs.bypass.getBool() == on, "bypass stays " + what + " with A / B"); }
+        juce::MemoryBlock session;
+        p.getStateInformation (session);
+        auto other = std::make_unique<StEqProcessor>();
+        other->setStateInformation (session.getData(), (int) session.getSize());
+        check (other->refs.bypass.getBool() == on, "a session brings bypass back: " + what);
+    }
+}
+
 /** Deep check: state round trip of the newer parameters (spectral, bypass, pan mode, multiview-related none). */
 static void testStateNewParams (StEqProcessor& p)
 {
@@ -895,6 +929,36 @@ struct MouseSim
 };
 
 float hzToX (EqDisplay& d, float hz) { return d.xForHz (hz); }
+
+// ---- native menus: read instead of opened; the entry `pick` is chosen
+juce::String pick;
+juce::StringArray offered;
+#if JUCE_MAC
+template <typename R, typename... A> R send (id o, const char* s, A... a) { return reinterpret_cast<R (*) (id, SEL, A...)> (objc_msgSend) (o, sel_registerName (s), a...); }
+BOOL popUp (id menu, SEL, id, CGPoint, id)
+{
+    const long n = send<long> (menu, "numberOfItems");
+    for (long i = 0; i < n; ++i)
+    {
+        id item = send<id> (menu, "itemAtIndex:", i);
+        const auto title = juce::String::fromUTF8 (send<const char*> (send<id> (item, "title"), "UTF8String"));
+        if (title.isNotEmpty()) offered.add (title);
+        if (title.isNotEmpty() && title == pick) send<void> (send<id> (item, "target"), "itemChosen:", item);
+    }
+    return YES;
+}
+/** What the press offers; the entry `choose` is taken. */
+juce::StringArray menuOf (const std::function<void()>& press, const juce::String& choose = {})
+{
+    static const bool caught = [] { auto m = class_getInstanceMethod ((Class) objc_getClass ("NSMenu"), sel_registerName ("popUpMenuPositioningItem:atLocation:inView:")); return m != nullptr && method_setImplementation (m, reinterpret_cast<IMP> (&popUp)) != nullptr; }();
+    if (! caught) return {};
+    offered.clear();
+    pick = choose;
+    press();
+    for (int i = 0; i < 10; ++i) st::pumpMessages (0.01);
+    return offered;
+}
+#endif
 }
 
 static void testInteraction (StEqProcessor& p)
@@ -2437,6 +2501,14 @@ static void testEditing (StEqProcessor& p)
         point (d.dotPosition (0));
         check (d.getReadoutBand() == 0, "another dot takes over at once");
         point (away);
+        check (d.getReadoutBand() == 1, "... and the selected band's box is back as soon as it is left");
+        frames (3.0);
+        check (d.getReadoutBand() == 1, "... and stays");
+        m.click (away);
+        frames (0.2);
+        point (d.dotPosition (0));
+        check (d.getReadoutBand() == 0, "without a selected band a dot opens its box");
+        point (away);
         frames (0.3);
         check (d.getReadoutBand() == 0, "the box of a band only pointed at waits a moment");
         frames (0.7);
@@ -2462,6 +2534,302 @@ static void testEditing (StEqProcessor& p)
         const auto zero = d.getReadoutPart (1, "range").getCentre();
         m.drag (zero, zero.translated (0.0f, -60.0f));
         check (near (band (1).dynRange, 3.0f, 0.1f) && ! d.getReadoutPart (1, "range").isEmpty(), "the range can be dragged through zero (" + juce::String (band (1).dynRange, 2) + " dB)");
+    }
+
+    // ---- a selected band's box among other dots
+    {
+        auto glide = [&] (juce::Point<float> from, juce::Point<float> to, double seconds)
+        {
+            const int steps = juce::roundToInt (seconds * 60.0);
+            for (int i = 1; i <= steps; ++i) { point (from + (to - from) * ((float) i / (float) steps)); frames (1.0 / 60.0); }
+        };
+        auto listens = [&] (int b)
+        {
+            const auto solo = d.getReadoutPart (b, "solo").getCentre();
+            m.down = solo;
+            d.mouseDown (m.ev (solo, MK (MK::leftButtonModifier)));
+            const bool right = p.soloBand.load() == b;
+            d.mouseUp (m.ev (solo, {}));
+            return right;
+        };
+        // five bells: 1 is selected, 0 and 2 on the way to it from either side, 3 and 4 close to its dot
+        auto five = [&] (const juce::Array<int>& selected)
+        {
+            reset ({});
+            clearBands (p);
+            for (auto [hz, gain] : { std::pair { 600.0f, 3.0f }, { 1000.0f, 3.0f }, { 2600.0f, 3.0f }, { 1030.0f, 2.2f }, { 1080.0f, 3.6f } }) p.addBand (Shape::bell, hz, gain, 1.0f);
+            d.syncFromParameters();
+            frames (1.0);
+            d.setSelection (selected, selected.isEmpty() ? -1 : 1);
+            point (d.dotPosition (1));
+            frames (0.5);
+        };
+        const juce::Point<float> far (d.xForHz (60.0f), d.yForDb (1.0f)), right (d.xForHz (15000.0f), d.yForDb (1.0f));
+        for (const auto& selected : { juce::Array<int> { 1 }, juce::Array<int> { 1, 0, 2 } })
+            for (auto from : { far, right })
+            {
+                const juce::String what = "box of " + juce::String (selected.size()) + " selected, from " + (from == far ? "the left" : "the right");
+                five (selected);
+                check (d.getReadoutBand() == 1, what + ": open");
+                const int other = from == far ? 0 : 2;
+                glide (d.dotPosition (1), from, 0.3);
+                frames (3.0);
+                check (d.getReadoutBand() == 1, what + ": stays over the other dots and away from them");
+                glide (from, d.dotPosition (other), 0.3);
+                frames (1.0);
+                check (d.getReadoutBand() == other, what + ": the other dot shows its own");
+                glide (d.dotPosition (other), d.getReadoutPart (1, "solo").getCentre(), 0.5);
+                check (d.getReadoutBand() == 1 && listens (1), what + ": past the other dot to its headphones");
+                // out of the window over another dot
+                glide (from, d.dotPosition (other), 0.3);
+                d.mouseExit (m.ev (from, {}));
+                check (d.getReadoutBand() == 1, what + ": back when the pointer leaves the display on another dot");
+            }
+        // from a dot to its box, across dots in between, selected or not; only resting on one of them opens that one's
+        for (bool selected : { true, false })
+        {
+            const juce::String what = selected ? "a selected band: " : "a band only pointed at: ";
+            five (selected ? juce::Array<int> { 1 } : juce::Array<int>());
+            check (d.getReadoutBand() == 1, what + "its dot opens its box");
+            for (int between : { 3, 4 })
+            {
+                glide (d.dotPosition (1), d.dotPosition (between), 0.15);
+                check (d.getReadoutBand() == 1, what + "the box stays over a dot on the way to it");
+                glide (d.dotPosition (between), d.getReadoutPart (1, "solo").getCentre(), 0.3);
+                frames (1.0);
+                check (d.getReadoutBand() == 1, what + "... and is reached");
+                point (d.dotPosition (1));
+            }
+            check (listens (1), what + "... with its headphones");
+        }
+        five ({ 1 });
+        glide (d.dotPosition (1), d.dotPosition (3), 0.15);
+        frames (0.5);
+        check (d.getReadoutBand() == 3, "resting on a dot on the way opens that one's");
+        glide (d.dotPosition (3), d.getReadoutPart (1, "solo").getCentre(), 0.3);
+        check (d.getReadoutBand() == 1 && listens (1), "... and from there the selected band's is still reached");
+        // another band's box can be used, too, and a press in a value makes it the selected one's
+        glide (d.getReadoutPart (1, "solo").getCentre(), d.dotPosition (0), 0.3);
+        glide (d.dotPosition (0), d.getReadoutPart (0, "bypass").getCentre(), 0.3);
+        check (d.getReadoutBand() == 0, "from another dot into its own box");
+        m.click (d.getReadoutPart (0, "bypass").getCentre());
+        check (band (0).bypass && d.getSelection() == juce::Array<int> { 1 }, "... whose buttons work");
+        point (far);
+        check (d.getReadoutBand() == 1, "... and then the selected band's is back");
+        p.removeBand (1);
+        d.syncFromParameters();
+        check (d.getReadoutBand() == -1, "a band that goes takes its box along");
+    }
+
+    // ---- Q by dragging: 120 px are an octave, whatever the display shows
+    for (int range : { 0, 3 })
+    {
+        reset ({ 0, 1 });
+        p.addBand (Shape::notch, 9000.0f, 0.0f, 2.0f);
+        p.addBand (Shape::bandPass, 60.0f, 0.0f, 2.0f);
+        d.syncFromParameters();
+        d.setDisplayRange (range);
+        frames (1.0);
+        const juce::String at = ", " + juce::String ((int) EqDisplay::displayRanges[range]) + " dB";
+        for (int b : { 3, 4 })
+        {
+            m.drag (d.dotPosition (b), d.dotPosition (b).translated (0.0f, -60.0f));
+            check (near (std::log2 (band (b).q / 2.0f), 0.5f, 0.01f), shapeNames[(int) band (b).shape] + " dragged up 60 px: half an octave of Q (" + juce::String (band (b).q, 3) + at + ")");
+        }
+        d.setSelection ({ 0, 1 }, 1);
+        frames (1.0);
+        std::array<BandParams, 3> was { band (0), band (1), band (2) };
+        st::pumpMessages (0.15);
+        p.undoManager.clearUndoHistory();
+        m.drag (d.dotPosition (2), d.dotPosition (2).translated (30.0f, -60.0f), command);
+        check (near (std::log2 (band (2).q / was[2].q), 0.5f, 0.01f), "Cmd-drag on a dot: 60 px are half an octave of Q (" + juce::String (band (2).q, 3) + at + ")");
+        check (juce::exactlyEqual (band (2).gain, was[2].gain) && juce::exactlyEqual (band (2).freq, was[2].freq), "... and nothing else of it");
+        check (d.getSelection() == juce::Array<int> ({ 0, 1 }) && d.getPrimary() == 1 && band (0) == was[0] && band (1) == was[1], "... nor of the selection and its bands");
+        st::pumpMessages (0.15);
+        p.undoManager.undo();
+        check (near (band (2).q, was[2].q, 0.001f) && ! p.undoManager.canUndo(), "... one undo step");
+        d.syncFromParameters();
+        m.drag (d.dotPosition (0), d.dotPosition (0).translated (0.0f, 60.0f), MK (MK::commandModifier));
+        check (near (std::log2 (band (0).q / was[0].q), -0.5f, 0.01f) && near (std::log2 (band (1).q / was[1].q), -0.5f, 0.01f) && near (band (2).q, was[2].q, 0.001f)
+               && d.getSelection() == juce::Array<int> ({ 0, 1 }), "on a selected dot it takes the selected bands along, and they stay selected");
+        // Cmd on the way: neither gain nor Q jumps
+        const float g = band (2).gain, q = band (2).q;
+        auto pos = d.dotPosition (2);
+        m.down = pos;
+        d.mouseDown (m.ev (pos, MK (MK::leftButtonModifier)));
+        d.mouseDrag (m.ev (pos.translated (0.0f, -20.0f), MK (MK::leftButtonModifier), 1, true));
+        const float risen = band (2).gain;
+        d.mouseDrag (m.ev (pos.translated (0.0f, -21.0f), MK (MK::leftButtonModifier | MK::commandModifier), 1, true));
+        d.mouseDrag (m.ev (pos.translated (0.0f, -51.0f), MK (MK::leftButtonModifier | MK::commandModifier), 1, true));
+        check (risen > g && juce::exactlyEqual (band (2).gain, risen) && near (std::log2 (band (2).q / q), 31.0f / 120.0f, 0.01f), "Cmd pressed on the way: Q from there on, the gain stays");
+        d.mouseDrag (m.ev (pos.translated (0.0f, -50.0f), MK (MK::leftButtonModifier), 1, true));
+        check (near (band (2).gain, risen, std::abs (d.dbForY (0.0f) - d.dbForY (1.5f))), "... and released again the gain goes on from there");
+        d.mouseUp (m.ev (pos, {}, 1, true));
+    }
+    d.setAutoRange();
+    reset ({ 1 });
+    for (auto [b, expected] : { std::pair { 2, juce::Array<int> { 1, 2 } }, { 1, juce::Array<int> { 2 } } })
+    {
+        const auto at = d.dotPosition (b);
+        m.down = at;
+        const auto was = d.getSelection();
+        d.mouseDown (m.ev (at, MK (MK::leftButtonModifier | MK::commandModifier)));
+        d.mouseDrag (m.ev (at.translated (1.0f, 1.0f), MK (MK::leftButtonModifier | MK::commandModifier), 1, true));
+        check (d.getSelection() == was, "a press with Cmd changes nothing yet");
+        d.mouseUp (m.ev (at, command, 1, true));
+        check (d.getSelection() == expected, "... the release selects");
+    }
+    {
+        // its band goes before the pointer has moved
+        const auto at = d.dotPosition (1);
+        const auto was = d.getSelection();
+        m.down = at;
+        d.mouseDown (m.ev (at, MK (MK::leftButtonModifier | MK::commandModifier)));
+        p.removeBand (1);
+        d.mouseDrag (m.ev (at.translated (0.0f, -40.0f), MK (MK::leftButtonModifier | MK::commandModifier), 1, true));
+        d.mouseUp (m.ev (at, command, 1, true));
+        check (d.getSelection() == was && ! band (1).used && ! d.isDraggingBands(), "a band that goes under a press with Cmd is left alone");
+    }
+
+    // ---- the handles answer like knobs
+    {
+        setParam (p, ids::mode3d, 1.0f);
+        reset ({ 1 });
+        p.setBandValue (1, "dyn_trig", (float) (int) Trigger::free);
+        p.setBandValue (1, "depth", 30.0f);
+        d.syncFromParameters();
+        frames (1.0);
+        for (auto [suffix, typed, plain] : { std::tuple { "dyn_range", "-4.5", -4.5f }, { "dyn_lo", "250", 250.0f }, { "dyn_hi", "4k", 4000.0f }, { "depth", "55", 55.0f } })
+        {
+            d.setView (juce::String (suffix) == "depth" ? EqDisplay::View::threeD : EqDisplay::View::front);
+            auto place = [&]() -> juce::Point<float>
+            {
+                d.setTriggerBar (1, d.getPlotArea().getBottom() - 60.0f);      // (the editor moves it in every frame)
+                const auto b = band (1);
+                if (juce::String (suffix) == "depth") return d.depthHandle (1);
+                if (juce::String (suffix) == "dyn_range") return d.dotPosition (1).withY (juce::jmax (d.dotPosition (1).y + 18.0f, d.yForDb (b.gain + b.dynRange)));
+                return { d.xForHz (juce::String (suffix) == "dyn_lo" ? b.trigLo : b.trigHi), d.getPlotArea().getBottom() - 60.0f };
+            };
+            auto& q = p.bandParam (1, suffix);
+            auto value = [&q] { return q.convertFrom0to1 (q.getValue()); };
+            const float before = value();
+            m.doubleClick (place());
+            auto* field = st::testing::openField (d);
+            check (field != nullptr && near (value(), before, 0.01f), q.getName (64) + ": double-click on the handle opens a field");
+            if (field != nullptr) { field->setText (typed, false); field->onReturnKey(); }
+            check (near (value(), plain, 0.02f * std::abs (plain)), q.getName (64) + ": typed " + typed + ": " + q.getCurrentValueAsText());
+            st::pumpMessages (0.05);
+            d.syncFromParameters();
+            frames (1.0);
+            const float now = q.getValue();
+            m.wheel (place(), 0.25f, {}, 4);
+            check (q.getValue() > now && near (q.getValue() - now, juce::String (suffix) == "dyn_range" ? 0.8f / 60.0f : 0.02f, 0.002f), q.getName (64) + ": four notches on the handle (" + q.getCurrentValueAsText() + ")");
+            d.syncFromParameters();
+            frames (1.0);
+           #if JUCE_MAC
+            const auto at = place();
+            const auto menu = menuOf ([&] { d.mouseDown (m.ev (at, MK (MK::rightButtonModifier))); d.mouseUp (m.ev (at, {})); }, "Enter value...");
+            check (menu == juce::StringArray { q.getName (64), "Enter value...", "Reset to default" }, q.getName (64) + ": right-click: " + menu.joinIntoString (", "));
+            check (st::testing::openField (d) != nullptr, q.getName (64) + ": typed from the menu");
+            d.grabKeyboardFocus();
+            st::ValueEntry::closeAny();
+            st::pumpMessages (0.05);
+           #endif
+            m.down = place();
+            const auto reset = m.down;
+            const int used = p.getNumUsedBands();
+            const MK altPress (MK::leftButtonModifier | MK::altModifier);
+            d.mouseDown (m.ev (reset, altPress));
+            d.mouseUp (m.ev (reset, alt));
+            check (near (q.getValue(), q.getDefaultValue(), 1.0e-5f), q.getName (64) + ": Alt-click resets");
+            d.mouseDown (m.ev (reset, altPress, 2));
+            d.mouseUp (m.ev (reset, alt, 2));
+            d.mouseDoubleClick (m.ev (reset, alt, 2));
+            check (p.getNumUsedBands() == used && st::testing::openField (d) == nullptr && d.getSelection() == juce::Array<int> { 1 }, "... and a second one right after it does nothing");
+            p.setBandValue (1, suffix, before);
+            d.syncFromParameters();
+            frames (0.5);
+        }
+        d.setView (EqDisplay::View::front);
+        setParam (p, ids::mode3d, 0.0f);
+    }
+
+    // ---- the island's tabs and the bottom bar: wheel, menus, tooltips
+    {
+        reset ({ 1 });
+        auto& panel = *e.getBandPanel();
+        ShapeButton* shape = nullptr;
+        PlacementButton* placement = nullptr;
+        for (auto* c : panel.getChildren())
+        {
+            if (auto* x = dynamic_cast<ShapeButton*> (c)) shape = x;
+            if (auto* x = dynamic_cast<PlacementButton*> (c)) placement = x;
+        }
+        check (shape != nullptr && placement != nullptr, "the island has both tabs");
+        if (shape == nullptr || placement == nullptr) return;
+        MouseSim onShape { *shape, {} }, onPlace { *placement, {} }, onMeter { panel.getThresholdMeter(), {} };
+        st::pumpMessages (0.15);
+        p.undoManager.clearUndoHistory();
+        onPlace.wheel ({ 20.0f, 10.0f }, -0.25f, {}, 3);
+        check (band (1).place == Placement::mid && band (0).place == Placement::stereo, "three notches on the placement: Mid");
+        st::pumpMessages (0.15);
+        p.undoManager.undo();
+        check (band (1).place == Placement::stereo && ! p.undoManager.canUndo(), "... one undo step");
+        onPlace.wheel ({ 20.0f, 10.0f }, -0.25f, {}, 20);
+        check (band (1).place == Placement::side, "... and it ends at the last entry");
+        p.setBandValue (1, "shape", (float) (int) Shape::highShelf);
+       #if JUCE_MAC
+        auto menu = [] (MouseSim& s, const juce::String& choose) { return menuOf ([&] { s.c.mouseDown (s.ev ({ 5.0f, 8.0f }, MK (MK::rightButtonModifier))); s.c.mouseUp (s.ev ({ 5.0f, 8.0f }, {})); }, choose); };
+        check (menu (onPlace, "Reset to default") == juce::StringArray { p.bandParam (1, "place").getName (64), "Reset to default" } && band (1).place == Placement::stereo, "right-click on the placement: its parameter's menu (" + offered.joinIntoString (", ") + ")");
+        check (menu (onShape, "Reset to default") == juce::StringArray { p.bandParam (1, "shape").getName (64), "Reset to default" } && band (1).shape == Shape::bell, "... on the shape (" + offered.joinIntoString (", ") + ")");
+        const float threshold = band (1).dynThresh;
+        check (menu (onMeter, {}) == juce::StringArray { p.bandParam (1, "dyn_thresh").getName (64), "Enter value...", "Reset to default" } && near (band (1).dynThresh, threshold, 1.0e-5f) && ! band (1).dynAuto, "... on the threshold's meter, and nothing moves (" + offered.joinIntoString (", ") + ")");
+        menu (onMeter, "Enter value...");
+        auto* field = st::testing::openField (panel);
+        check (field != nullptr, "... with a field to type it");
+        if (field != nullptr) { field->setText ("-21", false); field->onReturnKey(); }
+        check (near (band (1).dynThresh, -21.0f, 0.01f), "... typed");
+        menu (onMeter, "Reset to default");
+        check (band (1).dynAuto, "... reset to automatic");
+        check (menuOf ([&] { onPlace.click ({ 5.0f, 8.0f }); }, "Left").size() == placementNames.size() && band (1).place == Placement::left, "a click still opens the placements");
+       #endif
+        const juce::String cmd (st::platform::kCmdKey), option (st::platform::kAltKey);
+        auto tip = [&] (const juce::String& start)
+        {
+            for (auto* c : panel.getChildren())
+                if (auto* t = dynamic_cast<juce::SettableTooltipClient*> (c); t != nullptr && t->getTooltip().startsWith (start)) return t->getTooltip();
+            return juce::String();
+        };
+        check (tip ("Band on / off").contains (option + "-click") && tip ("Threshold:").contains (cmd + "-click"), "tooltips name the keys as this system does: " + tip ("Band on / off") + "; " + tip ("Threshold:"));
+
+        // what changes the latency is for a deliberate click only
+        juce::Array<juce::Component*> all { &e };
+        int found = 0;
+        for (int i = 0; i < all.size(); ++i)
+        {
+            all.addArray (all[i]->getChildren());
+            auto* menuBox = dynamic_cast<st::Dropdown*> (all[i]);
+            if (menuBox == nullptr || ! juce::StringArray { ids::mode, ids::resolution, ids::character }.contains (menuBox->getParameter().paramID)) continue;
+            ++found;
+            auto& q = menuBox->getParameter();
+            const float was = q.getValue();
+            MouseSim { *menuBox, {} }.wheel (menuBox->getLocalBounds().toFloat().getCentre(), -0.25f, {}, 1);
+            check (juce::exactlyEqual (q.getValue(), was) == (q.paramID != ids::character), q.getName (64) + (q.paramID == ids::character ? " steps with the wheel" : " leaves the wheel alone"));
+            q.setValueNotifyingHost (was);
+        }
+        check (found == 3, "three menus at the bottom");
+
+        // why the analyser's line turns red
+        for (auto* c : all)
+            if (auto* b = dynamic_cast<juce::Button*> (c); b != nullptr && b->getTooltip().startsWith ("Analyzer"))
+            {
+                check (b->getTooltip().contains ("turns red where another ST EQ is loud"), "the analyser's tooltip explains the red line");
+               #if JUCE_MAC
+                check (menuOf ([b] { b->onClick(); }).contains ("Show Collisions (red: another ST EQ is loud there, too)"), "... and its menu: " + offered.joinIntoString (", "));
+               #endif
+                ++found;
+            }
+        check (found == 4, "... and the analyser's");
     }
 
     // ---- a fixed display range is a floor: no node gets lost
@@ -3057,14 +3425,21 @@ static void testTonePage (StEqProcessor& p)
     frames (0.2);
     check (! knob ("sat_drive").isEnabled(), "no drive without a saturation");
 
-    // the flavour: the wheel steps, for all selected; then the drive, except where there is none
+    // the flavour: from the menu, for all selected (it changes the latency: not by the wheel); then the drive, except where there is none
     {
         auto& tab = flavour();
         st::pumpMessages (0.12);
         p.undoManager.clearUndoHistory();
         MouseSim { tab, {} }.wheel (tab.getLocalBounds().toFloat().getCentre(), -0.3f, {}, 2);
+        check (! tone (1).saturates(), "the wheel leaves the flavour alone");
+       #if JUCE_MAC
+        menuOf ([&] { MouseSim { tab, {} }.click ({ 5.0f, 5.0f }); }, "Tube");
+       #else
+        p.undoManager.beginNewTransaction ("Saturation");      // (the menu is a window of JUCE there)
+        for (int b : e->getDisplay().getSelection()) if (st::dsp::eq::hasGain (p.getBand (b).shape)) p.setBandValue (b, "sat", (float) (int) Saturation::tube);
+       #endif
         frames (0.2);
-        check (tone (1).saturation == Saturation::tube && tone (0).saturation == Saturation::tube && ! tone (cut).saturates(), "two notches: Tube, for all selected");
+        check (tone (1).saturation == Saturation::tube && tone (0).saturation == Saturation::tube && ! tone (cut).saturates(), "Tube, for all selected");
         check (knob ("sat_drive").isEnabled(), "... and the drive is there");
         st::pumpMessages (0.12);
         p.undoManager.undo();
@@ -3795,6 +4170,7 @@ static int runTests (const juce::StringArray& only)
     if (part ("automation"))   testAutomationClicks (p);
     if (part ("depth"))        testDepth (p);
     if (part ("newparams"))    testStateNewParams (p);
+    if (part ("bypass"))       testBypassKept();
     if (part ("stress"))       testStress (p);
     if (part ("state"))        testState (p);
     if (part ("cpu"))          testCpu (p);

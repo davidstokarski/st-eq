@@ -5,7 +5,7 @@ namespace steq
 
 juce::Array<int> BandGroup::membersOf (const StEqProcessor& proc, const juce::Array<int>& selection, int band, const juce::String& suffix)
 {
-    if (! selection.contains (band)) return { band };
+    if (! selection.contains (band) || suffix == "dyn_lo" || suffix == "dyn_hi") return { band };      // (a trigger range is the band's own)
     static const juce::StringArray wantGain { "gain", "dyn_range", "dyn_bypass", "dyn_sc", "dyn_trig", "spectral", "spec_tilt", "trans", "sus", "sat", "tone_dyn" };
     auto takesPart = [&suffix] (const BandParams& p)
     {

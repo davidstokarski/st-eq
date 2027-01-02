@@ -376,7 +376,7 @@ float EqDisplay::dotDb (const BandParams& p) const noexcept
     return 0.0f;
 }
 
-void EqDisplay::applyVertical (int band, const BandParams& s, float dDb)
+float EqDisplay::applyVertical (int band, const BandParams& s, float dDb, float dy)
 {
     const float scale = std::abs (gainScale) > 0.01f ? gainScale : 1.0f;
     switch (s.shape)
@@ -386,11 +386,11 @@ void EqDisplay::applyVertical (int band, const BandParams& s, float dDb)
         case Shape::tiltShelf:
             setPlain (band, "gain", juce::jlimit (-30.0f, 30.0f, s.gain + 2.0f * dDb / scale)); break;
         case Shape::lowCut: case Shape::highCut:
-            if (slopeToOrder (s.slope) >= 2) setPlain (band, "q", cutQForDb (cutDotDb (s.q, s.slope) + dDb));
-            break;
+            return slopeToOrder (s.slope) >= 2 && ! juce::exactlyEqual (dDb, 0.0f) ? cutQForDb (cutDotDb (s.q, s.slope) + dDb) : s.q;
         case Shape::notch: case Shape::bandPass: case Shape::allPass:
-            setPlain (band, "q", juce::jlimit (0.025f, 40.0f, s.q * std::exp2 (dDb / 4.0f))); break;
+            return s.q * std::exp2 (-dy / st::feel::pixelsPerOctave);
     }
+    return s.q;
 }
 
 juce::Point<float> EqDisplay::dotPosition (int b) const
@@ -515,7 +515,11 @@ bool EqDisplay::readParameters()
     // selection may reference removed bands
     for (int i = selection.size(); --i >= 0;)
         if (! bands[(size_t) selection[i]].used) { selection.remove (i); changed = true; }
-    if (readoutLast >= 0 && ! bands[(size_t) readoutLast].used) { closeReadout(); readoutLast = -1; }
+    if (readoutLast >= 0 && ! bands[(size_t) readoutLast].used)
+    {
+        leaveReadout();
+        if (! bands[(size_t) readoutLast].used) readoutLast = -1;
+    }
     if (primary >= 0 && ! bands[(size_t) primary].used)
     {
         primary = selection.isEmpty() ? -1 : selection.getLast();
@@ -1533,10 +1537,13 @@ juce::Point<float> EqDisplay::readoutPlace (int b, juce::Point<float> size) cons
 {
     const auto c = dotPosition (b);
     const float left = c.x - 16.0f - size.x, right = c.x + 16.0f, least = plot.getX() + 4.0f, most = plot.getRight() - 34.0f - size.x;
-    // on the right, unless that would cover another band's dot and the left doesn't; in a drag it stays on its side
+    // on the right, unless that would cover another band's dot, or the place of the selected one's box, and the left doesn't; in a
+    // drag it stays on its side
+    const auto home = b != readoutHome && selection.contains (readoutHome) ? readoutLayout (readoutHome).box : juce::Rectangle<float>();
     auto covers = [&] (float from)
     {
         const auto box = juce::Rectangle<float> (from, c.y - size.y * 0.5f, size.x, size.y).expanded (4.0f);
+        if (box.intersects (home)) return true;
         for (int i = 0; i < kMaxBands; ++i)
             if (i != b && bands[(size_t) i].used && box.contains (dotPosition (i))) return true;
         return false;
@@ -1558,14 +1565,29 @@ void EqDisplay::openReadout (int b)
     readoutDynamics = dynamicLines (bands[(size_t) b]);
     readoutAt = readoutLayout (b).box.getPosition();
     readoutBand = readoutLast = b;
+    readoutAsked = -1;
     readoutHeld = false;
     readoutLeaving = 0.6;
     hoverPart = Part::none;
     repaint();
 }
 
+/** The selected band the box belongs to, -1 = none. Another one's is only there while that one is pointed at. */
+int EqDisplay::homeOfReadout()
+{
+    if (! selection.contains (readoutHome)) readoutHome = selection.contains (readoutBand) ? readoutBand : -1;
+    return readoutHome;
+}
+
+/** Back to the selected band's, or closed where there is none. */
+void EqDisplay::leaveReadout()
+{
+    if (const int home = homeOfReadout(); home >= 0 && home != readoutBand) openReadout (home); else closeReadout();
+}
+
 void EqDisplay::closeReadout()
 {
+    readoutHome = readoutAsked = -1;
     if (readoutBand < 0) return;
     readoutBand = -1;                                      // (readoutLast fades out)
     readoutHeld = readoutNear = false;
@@ -1580,7 +1602,14 @@ bool EqDisplay::advanceReadout (double dt)
     {
         const bool busy = drag == Drag::bands || drag == Drag::dynRange || drag == Drag::value || drag == Drag::solo || entry != nullptr;
         if (busy || readoutNear || (selection.contains (readoutBand) && (! compact || mouseInside))) readoutLeaving = 0.6;
-        else if ((readoutLeaving -= dt) <= 0.0) closeReadout();
+        else if ((readoutLeaving -= dt) <= 0.0) leaveReadout();
+    }
+    if (readoutAsked >= 0 && drag == Drag::none && (readoutAsking -= dt) <= 0.0)
+    {
+        homeOfReadout();
+        openReadout (std::exchange (readoutAsked, -1));
+        readoutNear = true;
+        moved = true;
     }
     if (readoutBand >= 0 && ! readoutHeld && drag != Drag::value && drag != Drag::solo)
     {
@@ -1857,6 +1886,7 @@ void EqDisplay::notifySelection()
     for (int b : selection) ids.add (juce::String (b));
     proc.uiState.setProperty ("selection", ids.joinIntoString (","), nullptr);
     proc.uiState.setProperty ("primary", primary, nullptr);
+    if (primary >= 0 && primary == readoutBand) readoutHome = primary;      // (its dot was pressed)
     dropCurveLayer();
     if (onSelectionChanged) onSelectionChanged();
     repaint();
@@ -1918,12 +1948,16 @@ int EqDisplay::createBandAt (juce::Point<float> pos, bool fromCurve, juce::Modif
     return b;
 }
 
-void EqDisplay::beginBandDrag (const juce::MouseEvent& e)
+void EqDisplay::beginBandDrag (const juce::MouseEvent& e, const juce::Array<int>& which, int lead, bool onlyQ)
 {
     drag = Drag::bands;
+    dragLead = lead;
+    leadQ = bands[(size_t) lead].q;
+    dragsQ = onlyQ;
     dragStart = e.position;
     trail.begin (e);
-    openReadout (primary);
+    dragWay = dragMove = dragQ = {};
+    openReadout (lead);
     readoutHeld = false;
     dragDbAccum = 0.0f;
     lastDragY = e.position.y;
@@ -1931,14 +1965,15 @@ void EqDisplay::beginBandDrag (const juce::MouseEvent& e)
     dragPixelsX = dragPixelsY = 0.0f;
     axisLocked = false;
     dragStarts.clear();
-    proc.undoManager.beginNewTransaction ("Move bands");
-    for (int b : selection)
+    proc.undoManager.beginNewTransaction (onlyQ ? "Q" : "Move bands");
+    for (int b : which)
     {
         const auto& p = bands[(size_t) b];
         dragStarts.push_back ({ b, p.freq, p.gain, p.q, p.dynRange, p });
+        beginGesture (b, "q");
+        if (onlyQ) continue;
         beginGesture (b, "freq");
         beginGesture (b, "gain");
-        beginGesture (b, "q");
         if (getView() == View::top) beginGesture (b, "depth");
     }
 }
@@ -1950,19 +1985,24 @@ void EqDisplay::reportEdit (int b, Edit what, float pixels)
 
 void EqDisplay::applyBandDrag (const juce::MouseEvent& e)
 {
+    const bool forQ = dragsQ || e.mods.isCommandDown();
     {
         // a band drag changes frequency and gain at once: tell the island about the one it mostly changes
         const auto step = e.position - lastReportPos;
         lastReportPos = e.position;
         dragPixelsX = dragPixelsX * 0.85f + std::abs (step.x);
         dragPixelsY = dragPixelsY * 0.85f + std::abs (step.y);
-        if (e.mods.isCommandDown() && dragPixelsY > dragPixelsX) reportEdit (primary, Edit::q, step.y);
-        else if (dragPixelsX > dragPixelsY * 0.7f) reportEdit (primary, Edit::frequency, std::abs (step.x) * (e.mods.isShiftDown() ? st::feel::fine : 1.0f));
-        else reportEdit (primary, Edit::gain, step.y);
+        if (forQ) reportEdit (dragLead, Edit::q, step.y);
+        else if (dragPixelsX > dragPixelsY * 0.7f) reportEdit (dragLead, Edit::frequency, std::abs (step.x) * (e.mods.isShiftDown() ? st::feel::fine : 1.0f));
+        else reportEdit (dragLead, Edit::gain, step.y);
     }
+    // while Cmd is held the dots stand still and up and down is Q: either goes on from where it was when the key changes
     const auto way = trail.move (e);
-    const auto at = dragStart + way;       // where the pointer would be without the fine part
-    float dx = way.x, dy = way.y;
+    (forQ ? dragQ : dragMove) += way - std::exchange (dragWay, way);
+    dragQ.y = juce::jlimit (st::feel::pixelsPerOctave * std::log2 (leadQ / 40.0f), st::feel::pixelsPerOctave * std::log2 (leadQ / 0.025f), dragQ.y);   // (turns round at once at either end)
+    const float timesQ = std::exp2 (-dragQ.y / st::feel::pixelsPerOctave);
+    const auto at = dragStart + dragMove;  // where the pointer would be without the fine part, and without the one for Q
+    float dx = dragMove.x, dy = dragMove.y;
 
     if (e.mods.isAltDown())
     {
@@ -1992,15 +2032,25 @@ void EqDisplay::applyBandDrag (const juce::MouseEvent& e)
         lastDragPos = at;
     }
 
+    auto setQ = [&] (const Start& s, float q)
+    {
+        q = juce::jlimit (0.025f, 40.0f, q * timesQ);
+        if (st::dsp::eq::hasQ (s.params.shape) && ! juce::exactlyEqual (q, bands[(size_t) s.band].q)) setPlain (s.band, "q", q);
+    };
+    if (dragsQ)
+    {
+        for (auto& s : dragStarts) setQ (s, s.q);
+        return;
+    }
     if (view == View::top)
     {
-        // Top view: across = frequency, up = depth (Cmd: Q)
+        // Top view: across = frequency, up = depth
         const float dDepth = -dy / juce::jmax (1.0f, topArea().getHeight()) * 100.0f;
         for (auto& s : dragStarts)
         {
             setPlain (s.band, "freq", juce::jlimit (10.0f, 30000.0f, s.freq * ratio));
-            if (e.mods.isCommandDown()) setPlain (s.band, "q", juce::jlimit (0.025f, 40.0f, s.q * std::exp2 (-dy / 50.0f)));
-            else                        setPlain (s.band, "depth", juce::jlimit (0.0f, 100.0f, s.params.depth + dDepth));
+            setPlain (s.band, "depth", juce::jlimit (0.0f, 100.0f, s.params.depth + dDepth));
+            setQ (s, s.q);
         }
         return;
     }
@@ -2016,18 +2066,13 @@ void EqDisplay::applyBandDrag (const juce::MouseEvent& e)
     }
     lastDragY = at.y;
     const float dDb = dragDbAccum;
-    const bool qMode = e.mods.isCommandDown();
-
     const bool snap = piano && ! e.mods.isShiftDown();
     for (auto& s : dragStarts)
     {
         float f = juce::jlimit (10.0f, 30000.0f, s.freq * ratio);
         if (snap) f = snapToNote (f);
         setPlain (s.band, "freq", juce::jlimit (10.0f, 30000.0f, f));
-        if (qMode)
-            setPlain (s.band, "q", juce::jlimit (0.025f, 40.0f, s.q * std::exp2 (-dy / 50.0f)));
-        else
-            applyVertical (s.band, s.params, dDb);
+        setQ (s, applyVertical (s.band, s.params, dDb, dy));
     }
 }
 
@@ -2068,21 +2113,39 @@ void EqDisplay::mouseMove (const juce::MouseEvent& e)
     mousePos = e.position;
     mouseInside = plot.contains (e.position);
 
-    // The parameter display holds still while the pointer is over it or on the way there from its dot. Another dot, or a
-    // range handle, opens its own.
-    const auto box = readoutLayout (readoutBand).box;
-    const bool inBox = readoutBand >= 0 && box.expanded (10.0f).contains (e.position);
-    const int dot = inBox ? -1 : bandAt (e.position);
-    const int hd = inBox || dot >= 0 ? -1 : dynHandleAt (e.position);
-    const bool crossing = readoutBand >= 0 && ! inBox && dot < 0 && hd < 0
-                       && box.expanded (6.0f).getUnion (juce::Rectangle<float> (1.0f, 1.0f).withCentre (dotPosition (readoutBand))).contains (e.position);
+    // The parameter display holds still while the pointer is over it or on the way there from its dot; another dot in that way opens its
+    // own only if the pointer rests on it. Any other dot, or range handle, does at once, and as soon as the pointer leaves that one the
+    // selected band's is back, also where its place is reached through the other's.
+    int dot = bandAt (e.position), hd = dot >= 0 ? -1 : dynHandleAt (e.position), on = juce::jmax (dot, hd);
+    bool inBox = false, crossing = false;
+    auto look = [&]
+    {
+        const auto box = readoutLayout (readoutBand).box;
+        inBox = readoutBand >= 0 && box.expanded (10.0f).contains (e.position);
+        crossing = readoutBand >= 0 && ! inBox && box.expanded (6.0f).getUnion (juce::Rectangle<float> (1.0f, 1.0f).withCentre (dotPosition (readoutBand))).contains (e.position);
+    };
+    look();
+    if (const int home = homeOfReadout(); home >= 0 && home != readoutBand && on != readoutBand
+        && (on == home || ! (inBox || crossing) || readoutLayout (home).box.contains (e.position)))
+    {
+        openReadout (home);
+        look();
+    }
+    if (inBox) dot = hd = on = -1;         // (they are under it)
+    if (on < 0 || on == readoutBand) readoutAsked = -1;
+    else if (! crossing) openReadout (on);
+    else if (on != readoutAsked || readoutAskedAt.getDistanceFrom (e.position) > 3.0f)
+    {
+        readoutAsked = on;
+        readoutAskedAt = e.position;
+        readoutAsking = 0.3;
+    }
     readoutHeld = inBox || crossing;
-    if (dot >= 0 || hd >= 0) openReadout (dot >= 0 ? dot : hd);
     readoutNear = readoutHeld || dot >= 0 || hd >= 0;
     const auto part = inBox ? partAt (e.position) : Part::none;
     const bool otherPart = part != hoverPart;
     hoverPart = part;
-    const int hb = readoutHeld ? readoutBand : dot;
+    const int hb = dot >= 0 ? dot : readoutHeld ? readoutBand : -1;
     const int hdd = hb < 0 ? depthHandleAt (e.position) : -1;
     if (hdd != hoverDepthBand) { hoverDepthBand = hdd; setMouseCursor (hdd >= 0 ? juce::MouseCursor::UpDownResizeCursor : juce::MouseCursor::NormalCursor); }
     if (const bool hg = hb < 0 && gizmoAt (e.position); hg != hoverGizmo)
@@ -2130,6 +2193,8 @@ void EqDisplay::mouseMove (const juce::MouseEvent& e)
 void EqDisplay::mouseExit (const juce::MouseEvent&)
 {
     mouseInside = false;
+    openReadout (homeOfReadout());
+    readoutAsked = -1;
     readoutHeld = readoutNear = false;
     if (drag == Drag::none) hoverPart = Part::none;
     hoverBand = hoverDynBand = hoverPeak = hoverDepthBand = -1;
@@ -2143,6 +2208,8 @@ void EqDisplay::mouseDown (const juce::MouseEvent& e)
 {
     grabKeyboardFocus();
     if (entry != nullptr) commitEntry (false);
+    readoutAsked = -1;
+    if (e.getNumberOfClicks() < 2) justReset = false; else if (justReset) return;
     dragStart = lastReportPos = e.position;
     trail.begin (e);
     st::WheelTurn::endAny();
@@ -2166,6 +2233,7 @@ void EqDisplay::mouseDown (const juce::MouseEvent& e)
         const int rb = readoutBand;
         readParameters();
         const auto p = bands[(size_t) rb];
+        if (selection.contains (rb)) readoutHome = rb;
         if (e.mods.isPopupMenu()) { if (! selection.contains (rb)) select (rb); showBandMenu (rb); return; }
         const auto part = partAt (e.position);
         switch (part)
@@ -2173,7 +2241,7 @@ void EqDisplay::mouseDown (const juce::MouseEvent& e)
             case Part::freq: case Part::gain: case Part::q: case Part::range: case Part::threshold:
             {
                 if (! selection.contains (rb)) select (rb);
-                if (e.mods.isAltDown() || e.mods.isCommandDown()) { resetValue (part); return; }
+                if (e.mods.isAltDown() || e.mods.isCommandDown()) { resetValue (rb, suffixOf (part)); return; }
                 drag = Drag::value;
                 valuePart = part;
                 const auto suffix = suffixOf (part);
@@ -2219,11 +2287,19 @@ void EqDisplay::mouseDown (const juce::MouseEvent& e)
     const int dh = b < 0 ? dynHandleAt (e.position) : -1;
     if (b < 0 && dh < 0) closeReadout();
     else openReadout (b >= 0 ? b : dh);
+    const auto handle = b < 0 && ! sketchMode ? handleAt (e.position) : Turned();
 
     if (e.mods.isPopupMenu())
     {
         if (b >= 0) { if (! selection.contains (b)) select (b); showBandMenu (b); }
+        else if (handle.band >= 0) showHandleMenu (handle, e.position);
         else showBackgroundMenu();
+        return;
+    }
+    if (handle.band >= 0 && (e.mods.isAltDown() || e.mods.isCommandDown()))
+    {
+        resetValue (handle.band, handle.suffix);
+        justReset = true;
         return;
     }
 
@@ -2287,7 +2363,7 @@ void EqDisplay::mouseDown (const juce::MouseEvent& e)
             // Alt-click toggles bypass (on mouse-up, if the mouse didn't move); Alt-drag constrains the axis.
             pendingAltClick = b;
             if (! selection.contains (b)) select (b);
-            beginBandDrag (e);
+            beginBandDrag (e, selection, b);
             return;
         }
         if (e.mods.isCommandDown() && e.mods.isShiftDown())
@@ -2299,8 +2375,9 @@ void EqDisplay::mouseDown (const juce::MouseEvent& e)
         }
         if (e.mods.isCommandDown())
         {
-            if (selection.contains (b)) { selection.removeFirstMatchingValue (b); primary = selection.isEmpty() ? -1 : selection.getLast(); notifySelection(); }
-            else select (b, true);
+            // Cmd-click adds to the selection or takes out of it (on mouse-up, if the mouse didn't move); Cmd-drag is Q
+            drag = Drag::pendingQ;
+            pendingCmdClick = b;
             return;
         }
         if (e.mods.isShiftDown() && primary >= 0 && ! selection.contains (b))
@@ -2315,7 +2392,7 @@ void EqDisplay::mouseDown (const juce::MouseEvent& e)
         }
         if (! selection.contains (b)) select (b);
         else { primary = b; notifySelection(); }
-        beginBandDrag (e);
+        beginBandDrag (e, selection, b);
         return;
     }
 
@@ -2365,6 +2442,7 @@ bool EqDisplay::holdsItsBands() const
     if (! group.allInUse()) return false;
     if (drag == Drag::triggerLo || drag == Drag::triggerHi) return triggerBand >= 0 && bands[(size_t) triggerBand].used;
     if (drag == Drag::value || drag == Drag::solo) return readoutBand >= 0;
+    if (drag == Drag::pendingQ) return bands[(size_t) pendingCmdClick].used;
     return std::all_of (dragStarts.begin(), dragStarts.end(), [this] (const Start& s) { return bands[(size_t) s.band].used; });
 }
 
@@ -2375,7 +2453,7 @@ void EqDisplay::letGo()
     endGestures();
     group.end();
     dragStarts.clear();
-    pendingAltClick = -1;
+    pendingAltClick = pendingCmdClick = -1;
     valuePart = Part::none;
     drag = Drag::none;
 }
@@ -2424,7 +2502,12 @@ void EqDisplay::mouseDrag (const juce::MouseEvent& e)
         }
         select (nb);
         auto startEvent = e.withNewPosition (dragStart);
-        beginBandDrag (startEvent);
+        beginBandDrag (startEvent, selection, nb);
+    }
+    if (drag == Drag::pendingQ && e.position.getDistanceFrom (dragStart) > 3.0f)
+    {
+        const int b = std::exchange (pendingCmdClick, -1);
+        beginBandDrag (e.withNewPosition (dragStart), selection.contains (b) ? selection : juce::Array<int> { b }, b, true);
     }
 
     if (pendingAltClick >= 0 && e.position.getDistanceFrom (dragStart) > 3.0f)
@@ -2434,6 +2517,7 @@ void EqDisplay::mouseDrag (const juce::MouseEvent& e)
     {
         case Drag::pendingCurve:
         case Drag::pendingGrab:
+        case Drag::pendingQ:
         case Drag::value:
         case Drag::solo:
             break;
@@ -2525,6 +2609,11 @@ void EqDisplay::mouseUp (const juce::MouseEvent& e)
         proc.undoManager.beginNewTransaction ("Bypass band");
         proc.setBandValue (b, "bypass", bands[(size_t) b].bypass ? 0.0f : 1.0f);
     }
+    if (const int b = std::exchange (pendingCmdClick, -1); b >= 0)
+    {
+        if (selection.contains (b)) { selection.removeFirstMatchingValue (b); primary = selection.isEmpty() ? -1 : selection.getLast(); notifySelection(); }
+        else select (b, true);
+    }
     drag = Drag::none;
     rubber = {};
     dragStarts.clear();
@@ -2540,19 +2629,49 @@ void EqDisplay::newStep (const juce::String& name)
     proc.undoManager.beginNewTransaction (name);
 }
 
-void EqDisplay::resetValue (Part part)
+void EqDisplay::resetValue (int band, const juce::String& suffix)
 {
-    const auto suffix = suffixOf (part);
-    const auto targets = groupFor (readoutBand, suffix);
+    const auto targets = groupFor (band, suffix);
     newStep ("Reset value");
-    if (part == Part::threshold) BandGroup::setAutomatic (proc, targets, true);
+    if (suffix == "dyn_thresh") BandGroup::setAutomatic (proc, targets, true);
     else
         for (int t : targets)
         {
             auto& prm = proc.bandParam (t, suffix);
-            proc.setBandValue (t, suffix, part == Part::q ? storedQ (bands[(size_t) t].shape, 1.0f) : prm.convertFrom0to1 (prm.getDefaultValue()));
+            proc.setBandValue (t, suffix, suffix == "q" ? storedQ (bands[(size_t) t].shape, 1.0f) : prm.convertFrom0to1 (prm.getDefaultValue()));
         }
     readParameters();
+}
+
+EqDisplay::Turned EqDisplay::handleAt (juce::Point<float> at) const
+{
+    if (const int t = triggerHandleAt (at); t > 0) return { triggerBand, t == 1 ? "dyn_lo" : "dyn_hi", {} };
+    if (const int b = dynHandleAt (at); b >= 0) return { b, "dyn_range", {} };
+    return { depthHandleAt (at), "depth", {} };
+}
+
+void EqDisplay::showHandleMenu (const Turned& h, juce::Point<float> at)
+{
+    if (! selection.contains (h.band)) select (h.band);
+    st::showParameterMenu (*this, proc.bandParam (h.band, h.suffix), [this, h] { resetValue (h.band, h.suffix); }, [this, h, at] (juce::PopupMenu& m)
+    {
+        m.addItem ("Enter value...", [safe = juce::Component::SafePointer<EqDisplay> (this), h, at] { if (safe != nullptr) safe->typeHandle (h, at); });
+    });
+}
+
+/** A field over the handle; what is typed goes to all bands the handle moves. */
+void EqDisplay::typeHandle (const Turned& h, juce::Point<float> at)
+{
+    auto& prm = proc.bandParam (h.band, h.suffix);
+    handleEntry.open (*this, juce::Rectangle<float> (72.0f, 20.0f).withCentre (at).toNearestInt().constrainedWithin (plot.toNearestInt()), prm.getCurrentValueAsText(), [this, h] (const juce::String& text)
+    {
+        auto& q = proc.bandParam (h.band, h.suffix);
+        const auto v = st::params::readValue (q, text);
+        if (! v || ! proc.getBand (h.band).used) return;
+        newStep ("Type value");
+        for (int t : groupFor (h.band, h.suffix)) proc.setBandValue (t, h.suffix, q.convertFrom0to1 (*v));
+        readParameters();
+    });
 }
 
 void EqDisplay::invertGain (const juce::Array<int>& targets)
@@ -2571,7 +2690,7 @@ void EqDisplay::mouseDoubleClick (const juce::MouseEvent& e)
 {
     if (sketchMode) return;
     if (gizmoAt (e.position)) { setCameraAngles (defaultYaw, defaultPitch); return; }
-    if (e.mods.isCommandDown()) return;        // two quick Cmd-clicks
+    if (e.mods.isCommandDown() || justReset) return;        // two quick clicks of their own
     if (readoutBand >= 0 && readoutLayout (readoutBand).box.contains (e.position))
     {
         if (const auto part = partAt (e.position); isValue (part) && ! e.mods.isAltDown()) showEntry (readoutBand, (int) part - (int) Part::freq);
@@ -2583,8 +2702,8 @@ void EqDisplay::mouseDoubleClick (const juce::MouseEvent& e)
         showEntry (b, 0);
         return;
     }
-    if (! plot.contains (e.position) || dynHandleAt (e.position) >= 0 || depthHandleAt (e.position) >= 0 || viewButtonAt (e.position) >= 0
-        || gizmoAt (e.position)) return;
+    if (const auto h = handleAt (e.position); h.band >= 0) { typeHandle (h, e.position); return; }
+    if (! plot.contains (e.position) || viewButtonAt (e.position) >= 0 || gizmoAt (e.position)) return;
     if (! flatView())
     {
         // 3D: a band at the front plane where clicked; Top: at the clicked frequency and depth, 0 dB
@@ -2609,8 +2728,7 @@ EqDisplay::Turned EqDisplay::turnedAt (juce::Point<float> at) const
         return { readoutBand, isValue (part) ? suffixOf (part) : "", {} };
     }
     if (const int b = bandAt (at); b >= 0) return { -1, {}, selection.contains (b) ? selection : juce::Array<int> { b } };
-    if (const int b = dynHandleAt (at); b >= 0) return { b, "dyn_range", {} };
-    if (const int b = depthHandleAt (at); b >= 0) return { b, "depth", {} };
+    if (auto h = handleAt (at); h.band >= 0) return h;
     return { -1, {}, compact ? juce::Array<int>() : selection };
 }
 
