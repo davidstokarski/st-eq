@@ -53,9 +53,10 @@ StEqProcessor::StEqProcessor()
 juce::StringArray StEqProcessor::modeParameterIds()
 {
     // Anything that changes the latency / processing layout: mode, resolution, and whether any band uses
-    // spectral dynamics (the STFT stage only runs while one exists).
+    // spectral dynamics (the STFT stage only runs while one exists) or a saturation (oversampled only then).
     juce::StringArray a { ids::mode, ids::resolution };
-    for (int b = 0; b < kMaxBands; ++b) { a.add (ids::band (b, "spectral")); a.add (ids::band (b, "used")); }
+    for (int b = 0; b < kMaxBands; ++b)
+        for (auto* s : { "spectral", "used", "sat" }) a.add (ids::band (b, s));
     return a;
 }
 
@@ -63,6 +64,13 @@ bool StEqProcessor::anySpectralBand() const noexcept
 {
     for (auto& b : refs.bands)
         if (b.used.getBool() && b.spectral.getBool()) return true;
+    return false;
+}
+
+bool StEqProcessor::anySaturatedBand() const noexcept
+{
+    for (auto& b : refs.bands)
+        if (b.used.getBool() && b.sat.getInt() != (int) Saturation::off) return true;
     return false;
 }
 
@@ -106,7 +114,7 @@ void StEqProcessor::prepareToPlay (double sampleRate, int)
     currentChannels = juce::jlimit (1, 2, getMainBusNumOutputChannels());
 
     worker.stop();
-    engine.prepare (sampleRate, kChunk, currentChannels, (ProcMode) juce::jlimit (0, 2, refs.mode.getInt()), refs.resolution.getInt(), anySpectralBand());
+    engine.prepare (sampleRate, kChunk, currentChannels, (ProcMode) juce::jlimit (0, 2, refs.mode.getInt()), refs.resolution.getInt(), anySpectralBand(), anySaturatedBand());
     watcher.mark();
     worker.start();
     prepared.store (true, std::memory_order_release);
@@ -123,15 +131,15 @@ void StEqProcessor::applyModeChange()
     if (! prepared.load (std::memory_order_acquire)) return;
     const auto mode = (ProcMode) juce::jlimit (0, 2, refs.mode.getInt());
     const int res = juce::jlimit (0, 4, refs.resolution.getInt());
-    const bool spectral = anySpectralBand();
-    if (! engine.needsModeChange (mode, res, spectral))
+    const bool spectral = anySpectralBand(), saturated = anySaturatedBand();
+    if (! engine.needsModeChange (mode, res, spectral, saturated))
         return;
 
     // Re-preparing the convolver allocates: pause processing (the wrapper outputs silence for the
     // few blocks this takes), rebuild, restart the FIR worker, then tell the host the new latency.
     worker.stop();
     suspendProcessing (true);
-    engine.setMode (mode, res, spectral);
+    engine.setMode (mode, res, spectral, saturated);
     engine.reset();
     watcher.mark();
     suspendProcessing (false);

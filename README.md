@@ -53,6 +53,10 @@ or copy `ST EQ.vst3` to `~/.vst3/`.
   create one, or the band menu) and each frequency inside it is compressed / expanded on its own — resonances that
   come and go are tamed without touching the rest of the band. Density and Tilt in the expanded section;
   linear phase (adds the processing resolution's FFT size of latency)
+- **Transient, Sustain and Saturation per band** (bells, shelves and tilts): more or less attack, more or less tail, and Solid State,
+  Tube, Tape or Diode colour on the band's part of the sound only, at the level it came in with. *Follows Dynamics* opens them with
+  the band's threshold, also without a dynamic range; in a spectral band then only the loud frequencies get them. Natural and
+  Linear Phase oversample the saturation (4x at 44.1 / 48 kHz, 2x at 88.2 / 96 kHz; 1.3 ms more latency at 48 kHz), Zero Latency stays at zero
 - **Multiview** (centre of the bottom bar): every ST plug-in in the session, covering the whole plugin window — a row
   per track with its name and colour and each ST plug-in on it as a module side by side (ST EQ first, then ST Sat...),
   all editable from here; the row under the mouse grows; zoom, search, pinning, a track list that shows what's in

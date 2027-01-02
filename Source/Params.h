@@ -11,12 +11,14 @@ enum class Placement { stereo, left, right, mid, side };
 enum class ProcMode { zeroLatency, naturalPhase, linearPhase };
 enum class Character { clean, subtle, warm };
 enum class Trigger { band, free };
+enum class Saturation { off, solidState, tube, tape, diode };
 
 inline const juce::StringArray shapeNames { "Bell", "Low Shelf", "Low Cut", "High Shelf", "High Cut", "Notch", "Band Pass", "Tilt Shelf", "Flat Tilt", "All Pass" };
 inline const juce::StringArray slopeNames { "6 dB/oct", "12 dB/oct", "18 dB/oct", "24 dB/oct", "30 dB/oct", "36 dB/oct", "48 dB/oct", "72 dB/oct", "96 dB/oct", "Brickwall" };
 inline const juce::StringArray placementNames { "Stereo", "Left", "Right", "Mid", "Side" };
 inline const juce::StringArray modeNames { "Zero Latency", "Natural Phase", "Linear Phase" };
 inline const juce::StringArray resolutionNames { "Low", "Medium", "High", "Very High", "Maximum" };
+inline const juce::StringArray saturationNames { "Off", "Solid State", "Tube", "Tape", "Diode" };
 inline const juce::StringArray characterNames { "Clean", "Subtle", "Warm" };
 
 /** Slope index -> filter order (6 dB/oct per order). Brickwall = order 20 (120 dB/oct). */
@@ -58,11 +60,30 @@ namespace ids
     inline const juce::StringArray bandSuffixes {
         "used", "bypass", "shape", "freq", "gain", "q", "slope", "place", "gq",
         "dyn_range", "dyn_thresh", "dyn_auto", "dyn_attack", "dyn_release", "dyn_sc", "dyn_trig", "dyn_lo", "dyn_hi", "dyn_bypass",
-        "spectral", "spec_density", "spec_tilt", "depth"
+        "spectral", "spec_density", "spec_tilt", "depth",
+        "trans", "sus", "sat", "sat_drive", "tone_dyn"
     };
 
     inline juce::String band (int b, const juce::String& suffix) { return "b" + juce::String (b + 1) + "_" + suffix; }
 }
+
+/** What a band does to its part of the signal besides its level: Source/dsp/Tone.h. */
+struct BandTone
+{
+    float transient = 0.0f, sustain = 0.0f;   // -1..1
+    Saturation saturation = Saturation::off;
+    float drive = 0.4f;                       // 0..1; counts while there is a saturation
+    bool followsDynamics = false;             // only as far as the band's dynamics react (see BandParams::followsDynamics)
+
+    bool shapes() const noexcept    { return std::abs (transient) > 0.0005f || std::abs (sustain) > 0.0005f; }
+    bool saturates() const noexcept { return saturation != Saturation::off; }
+    bool operator== (const BandTone& o) const noexcept
+    {
+        using juce::exactlyEqual;
+        return exactlyEqual (transient, o.transient) && exactlyEqual (sustain, o.sustain) && saturation == o.saturation
+            && exactlyEqual (drive, o.drive) && followsDynamics == o.followsDynamics;
+    }
+};
 
 /** Plain values of one band, read from the parameters (audio thread, worker thread or UI). */
 struct BandParams
@@ -85,11 +106,18 @@ struct BandParams
     float specDensity = 50.0f;   // %
     /** 3D mode: how far back the band sits (0..100 %). Effective value: 0 while 3D mode is off. */
     float depth = 0.0f;
+    BandTone tone;
 
     bool isActive() const noexcept { return used && ! bypass; }
     bool isDynamic() const noexcept { return used && ! dynBypass && std::abs (dynRange) > 0.05f && st::dsp::eq::hasGain (shape); }
     /** Spectral dynamics: the dynamic gain is applied per frequency (linear phase, STFT). */
     bool isSpectral() const noexcept { return spectral && isDynamic(); }
+    /** Transient, sustain or saturation at work. Only shapes with a gain have a part of the signal of their own to work on. */
+    bool hasTone() const noexcept { return used && st::dsp::eq::hasGain (shape) && (tone.shapes() || tone.saturates()); }
+    /** The dynamics' threshold, trigger, attack and release open the tone: also without a range, when the band itself isn't dynamic. */
+    bool followsDynamics() const noexcept { return tone.followsDynamics && hasTone() && ! dynBypass; }
+    /** Something listens to the band's level: its gain, its tone or both. */
+    bool detects() const noexcept { return isDynamic() || followsDynamics(); }
     /** 3D mode with some depth: boosts move back (wider, small room reflections), cuts move to the sides. */
     bool hasDepth() const noexcept { return depth > 0.05f; }
     bool operator== (const BandParams& o) const noexcept
@@ -101,7 +129,7 @@ struct BandParams
             && exactlyEqual (releaseMs, o.releaseMs) && sidechain == o.sidechain && trigger == o.trigger
             && exactlyEqual (trigLo, o.trigLo) && exactlyEqual (trigHi, o.trigHi) && dynBypass == o.dynBypass
             && spectral == o.spectral && specTilt == o.specTilt && exactlyEqual (specDensity, o.specDensity)
-            && exactlyEqual (depth, o.depth);
+            && exactlyEqual (depth, o.depth) && tone == o.tone;
     }
 };
 
@@ -124,7 +152,7 @@ struct ParamRefs
     {
         st::params::Ref used, bypass, shape, freq, gain, q, slope, place, gq,
                         dynRange, dynThresh, dynAuto, dynAttack, dynRelease, dynSc, dynTrig, dynLo, dynHi, dynBypass,
-                        spectral, specDensity, specTilt, depth;
+                        spectral, specDensity, specTilt, depth, trans, sus, sat, satDrive, toneDyn;
     };
     std::array<Band, kMaxBands> bands;
     st::params::Ref outGain, outPan, autoGain, gainScale, phaseInv, mode, resolution, character, bypass, panMode, mode3d, analogCuts, bellSlopes;

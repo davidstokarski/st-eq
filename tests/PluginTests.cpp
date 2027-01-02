@@ -3136,6 +3136,7 @@ static void testBellResponses()
 }
 
 int runStateCompat (int& numChecks);   // StateCompat.cpp
+int runToneTests (const juce::StringArray& only, int& numChecks);   // ToneTests.cpp
 
 /** All tests, or the parts named (--only responses,display3d): parts can run side by side. */
 static int runTests (const juce::StringArray& only)
@@ -3170,6 +3171,7 @@ static int runTests (const juce::StringArray& only)
     if (part ("pictures"))     testStoredPictures (p);
     if (part ("instances"))    testInstancesAndOutput (p);
     if (part ("monkey"))       testUiMonkey (p);
+    failures += runToneTests (only, checks);
     if (part ("statecompat"))  failures += runStateCompat (checks);
    #if JUCE_MAC
     if (part ("crossplugin"))  testCrossPlugin (p);

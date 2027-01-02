@@ -66,6 +66,8 @@ public:
     bool hasSidechain() const;
     /** True if any used band has spectral dynamics switched on (the STFT stage then runs). */
     bool anySpectralBand() const noexcept;
+    /** True if any used band has a saturation (Natural and Linear Phase then oversample it, which takes some latency). */
+    bool anySaturatedBand() const noexcept;
 
 protected:
     void prepareState (juce::ValueTree&, const juce::ValueTree&, Origin) const override;

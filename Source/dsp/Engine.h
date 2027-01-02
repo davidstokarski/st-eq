@@ -1,6 +1,7 @@
 #pragma once
 #include "../Params.h"
 #include "Spectral.h"
+#include "Tone.h"
 
 namespace steq
 {
@@ -42,6 +43,8 @@ struct PhaseConfig
     Bands with spectral dynamics contribute their static gain above, and their dynamic part in a
     SpectralDynamics STFT stage that follows (only prepared while such a band exists; adds its FFT size of
     latency).
+    Bands with a tone (transient, sustain, saturation) add their change to that in ToneStage, before the character; its
+    saturation is oversampled in the modes with latency, which adds a little to it.
     Dynamic bands detect on the band-limited input (or external side chain); in Linear Phase the detector
     is delayed by the latency so gain changes line up with the audio. Solo replaces the output with the
     band's region (delay compensated). */
@@ -53,16 +56,16 @@ public:
     Engine();
 
     /** Message thread. Allocates. Also applies `setMode`. */
-    void prepare (double sampleRate, int maxBlockSize, int numChannels, ProcMode, int resolution, bool spectral = false);
+    void prepare (double sampleRate, int maxBlockSize, int numChannels, ProcMode, int resolution, bool spectral = false, bool saturated = false);
     /** Message thread with processing suspended: changes mode / linear-phase resolution / whether the spectral
-        dynamics stage runs (reallocates; the latency changes). */
-    void setMode (ProcMode, int resolution, bool spectral);
+        dynamics stage runs, whether a band saturates (reallocates; the latency changes). */
+    void setMode (ProcMode, int resolution, bool spectral, bool saturated);
     /** True if a mode change is needed for these settings. */
-    bool needsModeChange (ProcMode, int resolution, bool spectral) const noexcept;
+    bool needsModeChange (ProcMode, int resolution, bool spectral, bool saturated) const noexcept;
     void reset();
 
     const PhaseConfig& getPhaseConfig() const noexcept { return config; }
-    int getLatencySamples() const noexcept { return config.latency + spectral.getLatencySamples(); }
+    int getLatencySamples() const noexcept { return config.latency + spectral.getLatencySamples() + tone.getLatencySamples(); }
     bool isSpectralActive() const noexcept { return spectral.isPrepared(); }
     SpectralDynamics& getSpectral() noexcept { return spectral; }
     double getSampleRate() const noexcept { return sampleRate; }
@@ -84,7 +87,7 @@ public:
     std::array<BandMeter, kMaxBands> meters;
     const BandMeter& meterFor (int band, const BandParams& p) const noexcept
     {
-        return p.isSpectral() && spectral.isPrepared() ? spectral.meters[(size_t) band] : meters[(size_t) band];
+        return p.spectral && p.detects() && spectral.isPrepared() ? spectral.meters[(size_t) band] : meters[(size_t) band];
     }
     /** Written by the FIR worker (auto gain is computed from the static curve). */
     std::atomic<float> autoGainDb { 0.0f };
@@ -94,13 +97,14 @@ private:
     {
         BandParams params;
         bool active = false, dynamic = false, spectral = false, designDirty = true;
+        bool toneOnly = false;                     // the detector runs for the tone alone: the band's filter is at rest
         st::dsp::EqCascade filter, delta;
         float designedDyn = 0.0f, deltaDyn = 0.0f;
 
         // dynamics
         std::array<st::dsp::Biquad, 2> detector;   // [0] band / high pass, [1] low pass (free trigger)
         bool detectorDirty = true, det0 = false, det1 = false, wasActive = false, wasDynamic = false, wasIir = false;
-        float env = 0.0f, avgDb = -40.0f, dynDb = 0.0f, attCoeff = 0.1f, relCoeff = 0.01f;
+        float env = 0.0f, avgDb = -40.0f, dynDb = 0.0f, amount = 0.0f, attCoeff = 0.1f, relCoeff = 0.01f;
 
         // depth (3D mode)
         float depthNow = 0.0f;                       // smoothed 0..1
@@ -126,6 +130,7 @@ private:
 
     st::dsp::PartitionedConvolver convolver;
     SpectralDynamics spectral;
+    ToneStage tone;
     st::dsp::DelayLine dryDelay, scDelay;
     juce::AudioBuffer<float> dry, dryDelayed, scDelayed, ms, soloBuf;
     st::dsp::EqCascade soloFilterA, soloFilterB;
@@ -143,6 +148,8 @@ private:
     /** At rest: nothing to detect, the design is in place and has been glided to. */
     bool isSettled (const Band&) const noexcept;
     void runBand (int b, float* const* io, const float* const* dryPtr, const float* const* scPtr, bool haveSc, int n) noexcept;
+    /** A sub-block of the band's detector, pos samples into the block. */
+    void detect (int b, const float* const* dryPtr, const float* const* scPtr, bool haveSc, int pos, int n) noexcept;
     void runDetector (int b, const float* const* src, int numSrc, int n) noexcept;
     void applyBand (Band&, st::dsp::EqCascade&, float* const* io, int n) noexcept;
     /** Runs the band, with its depth when it has one (or is fading it out). */

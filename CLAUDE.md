@@ -35,6 +35,15 @@ Plugin-specific notes:
   applying each spectral band's dynamic delta per bin. It only exists while a band has `spectral` on
   (`StEqProcessor::anySpectralBand`), so toggling it re-prepares through `applyModeChange` (latency changes).
   UI reads spectral meters via `StEqProcessor::bandMeter`.
+- Tone (transient, sustain, saturation per band): `Source/dsp/Tone.*`, one stage behind the spectral one and before the character.
+  Every band adds only its change to the EQ's output, all side by side, so the bands' own path (and a session without tone) stays
+  bit-identical. Settings in `BandParams::tone`; `hasTone()` asks for a shape with a gain, `followsDynamics()` needs no range:
+  `isDynamic()` keeps meaning the gain, `detects()` is either (the meters run then, `BandMeter::amount` says how far it is open).
+  A spectral band that follows gets its loud bins as sound of their own (`SpectralDynamics::getExtracted`), otherwise it is
+  treated like any other. `b<n>_sat` other than Off on a used band is part of the layout (`anySaturatedBand`): in Natural and
+  Linear Phase it means oversampling and latency. The drive must never be, or dragging it would interrupt the sound. Any stage
+  with latency behind the EQ belongs in `Engine::getLatencySamples()`; the bypass and the raw dry copy follow from it.
+  Tests: `tests/ToneTests.cpp` (parts `tone...`, `saturation`, `transient`).
 - 3D mode (`mode_3d`, per instance, on by default; settings menu; presets and A/B leave it alone via the shell's
   `keepParameters`): each band's `depth` (0..100 %, read as 0 while
   3D mode is off). Engine (`applyBandWithDepth`): the band's change (out - in) moves back — a boost loses some
@@ -86,7 +95,7 @@ Plugin-specific notes:
   settings (direction, view, settling) are one set for every ST EQ".
 - Saved sessions are a promise: `tests/StateCompat.cpp` (`--state-compat`, also in the full run) loads states, presets and
   reference audio captured from the released 0.1.0 / 0.1.1 / 0.2.9 binaries (`tests/fixtures/`, see its README). New parameters
-  go at the end with `ParameterID { id, 2 }` and a default that leaves the sound alone; the editor must not write
+  go at the end with a version hint above every released one (2: 0.2.9, 3: the bands' tone) and a default that leaves the sound alone; the editor must not write
   parameters when it opens; never reuse a uiState key. Capture fixtures for each new release.
 - What moves with the sound is drawn anew in each frame: the spectrum, the meter, the total curve while a dynamic band is at
   work. Everything else is kept as pictures (`paintGridLayer`, `paintCurveLayer`: bands, total curve, handles, dots; the frost keeps

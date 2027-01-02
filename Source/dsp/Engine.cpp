@@ -41,7 +41,7 @@ PhaseConfig PhaseConfig::make (ProcMode mode, int resolution, double sr)
 
 Engine::Engine() = default;
 
-void Engine::prepare (double sr, int maxBlockSize, int numChannels, ProcMode mode, int resolution, bool spectralOn)
+void Engine::prepare (double sr, int maxBlockSize, int numChannels, ProcMode mode, int resolution, bool spectralOn, bool saturated)
 {
     sampleRate = sr > 0.0 ? sr : 48000.0;
     maxBlock = juce::jmax (1, maxBlockSize);
@@ -90,26 +90,28 @@ void Engine::prepare (double sr, int maxBlockSize, int numChannels, ProcMode mod
     gainR.setCurrentAndTarget (1.0f);
 
     spectral.release();
-    setMode (mode, resolution, spectralOn);
+    setMode (mode, resolution, spectralOn, saturated);
     reset();
 }
 
-bool Engine::needsModeChange (ProcMode mode, int resolution, bool spectralOn) const noexcept
+bool Engine::needsModeChange (ProcMode mode, int resolution, bool spectralOn, bool saturated) const noexcept
 {
     if (config.mode != mode) return true;
     if (mode == ProcMode::linearPhase && PhaseConfig::make (mode, resolution, sampleRate).firLength != config.firLength) return true;
     if (spectralOn != spectral.isPrepared()) return true;
+    if ((saturated ? ToneStage::factorIndexFor (mode, sampleRate) : 0) != tone.getFactorIndex()) return true;
     return spectralOn && SpectralDynamics::fftOrderFor (resolution, sampleRate) != spectral.getFftOrder();
 }
 
-void Engine::setMode (ProcMode mode, int resolution, bool spectralOn)
+void Engine::setMode (ProcMode mode, int resolution, bool spectralOn, bool saturated)
 {
     config = PhaseConfig::make (mode, resolution, sampleRate);
     // Earlier versions had the convolver add its partition of latency. The spectral frames start that much sooner,
     // so they still fall on the same stretches of the music and saved sessions sound as they did.
     const int lostLatency = mode == ProcMode::zeroLatency ? 0 : config.partition;
-    if (spectralOn) spectral.prepare (sampleRate, SpectralDynamics::fftOrderFor (resolution, sampleRate), numCh, lostLatency);
+    if (spectralOn) spectral.prepare (sampleRate, SpectralDynamics::fftOrderFor (resolution, sampleRate), numCh, lostLatency, maxBlock);
     else            spectral.release();
+    tone.prepare (sampleRate, maxBlock, numCh, saturated ? ToneStage::factorIndexFor (mode, sampleRate) : 0, spectral.getLatencySamples());
 
     if (mode != ProcMode::zeroLatency)
         convolver.prepare (config.partition, config.firLength, numCh, 4, PartitionedConvolver::Timing::immediate);
@@ -146,6 +148,7 @@ void Engine::reset()
     }
     if (convolver.isPrepared()) convolver.reset();
     spectral.reset();
+    tone.reset();
     dryDelay.reset();
     scDelay.reset();
     bypassDelay.reset();
@@ -166,12 +169,16 @@ void Engine::setBand (int index, const BandParams& p) noexcept
             || o.trigger != p.trigger || ! exactlyEqual (o.trigLo, p.trigLo) || ! exactlyEqual (o.trigHi, p.trigHi)
             || ! exactlyEqual (o.attackMs, p.attackMs) || ! exactlyEqual (o.releaseMs, p.releaseMs))
             b.detectorDirty = true;
-        b.designDirty = true;
+        auto sameFilter = o;
+        sameFilter.tone = p.tone;
+        if (! (sameFilter == p)) b.designDirty = true;
         b.params = p;
     }
     b.active = p.isActive();
     b.dynamic = b.active && p.isDynamic();
-    b.spectral = b.dynamic && p.isSpectral() && spectral.isPrepared();
+    b.spectral = b.active && p.detects() && p.spectral && spectral.isPrepared();
+    b.toneOnly = b.active && ! b.dynamic && p.followsDynamics() && ! b.spectral;
+    tone.setBand (index, p, b.spectral && p.followsDynamics());
     if (spectral.isPrepared()) spectral.setBand (index, p, global.gainScale);
 }
 
@@ -211,6 +218,14 @@ void Engine::updateDetector (Band& b) noexcept
     b.attCoeff = onePoleCoeff (p.attackMs, sampleRate);
     b.relCoeff = onePoleCoeff (p.releaseMs, sampleRate);
     b.detectorDirty = false;
+}
+
+void Engine::detect (int index, const float* const* dryPtr, const float* const* scPtr, bool haveSc, int pos, int n) noexcept
+{
+    const bool useSc = bands[(size_t) index].params.sidechain && haveSc;
+    const float* src[2] = { (useSc ? scPtr[0] : dryPtr[0]) + pos, (useSc ? scPtr[1] : dryPtr[1]) + pos };
+    runDetector (index, src, 2, n);
+    if (tone.wantsAmount (index)) tone.setAmount (index, pos, n, bands[(size_t) index].amount);
 }
 
 void Engine::runDetector (int index, const float* const* src, int numSrc, int n) noexcept
@@ -300,10 +315,12 @@ void Engine::runDetector (int index, const float* const* src, int numSrc, int n)
     constexpr float knee = 6.0f;
     const float t = over <= -0.5f * knee ? 0.0f : (over < 0.5f * knee ? (over + 0.5f * knee) * (over + 0.5f * knee) * (1.0f / (2.0f * knee)) : over);
     const float amount = t > 0.0f ? (1.0f - std::exp (-t * 0.125f)) : 0.0f;
+    b.amount = amount;
     b.dynDb = b.params.dynRange * amount;
 
     auto& m = meters[(size_t) index];
     m.dynDb.store (b.dynDb, std::memory_order_relaxed);
+    m.amount.store (amount, std::memory_order_relaxed);
     m.levelDb.store (level, std::memory_order_relaxed);
     m.thresholdDb.store (thr, std::memory_order_relaxed);
 }
@@ -618,10 +635,11 @@ void Engine::process (float* const* io, int numChannels, const float* const* sc,
     for (int bi = 0; bi < kMaxBands; ++bi)
     {
         const auto& b = bands[(size_t) bi];
-        if (b.params.used && b.dynamic && ! b.spectral) { anyDetects = true; break; }
+        if (b.params.used && ((b.dynamic && ! b.spectral) || b.toneOnly)) { anyDetects = true; break; }
     }
 
-    const bool needRawDry = spectralOn || (! delayed && (soloing || bypassing)) || (! linear && anyDetects);
+    const bool later = getLatencySamples() > config.latency;   // stages after the EQ come later than `late`
+    const bool needRawDry = later || (! delayed && (soloing || bypassing)) || (! linear && anyDetects);
     const bool needDry = delayed || needRawDry;
     if (needDry)
     {
@@ -660,6 +678,14 @@ void Engine::process (float* const* io, int numChannels, const float* const* sc,
         convolver.process (io, nc, n);
         audioModified = true;
     }
+
+    // Detectors that only open a tone. Their bands' filters are at rest and stay with the others below.
+    for (int bi = 0; bi < kMaxBands; ++bi)
+        if (auto& b = bands[(size_t) bi]; b.toneOnly)
+        {
+            for (int pos = 0; pos < n; pos += kSubBlock) detect (bi, dryPtr, scPtr, haveSc, pos, juce::jmin ((int) kSubBlock, n - pos));
+            b.dynDb = 0.0f;
+        }
 
     // One band after the other over the whole block: they are in series, and detectors listen to the dry input.
     float* both[2] = { io[0], nc > 1 ? io[1] : io[0] };
@@ -1089,6 +1115,9 @@ void Engine::process (float* const* io, int numChannels, const float* const* sc,
         spectral.process (io, nc, d, haveSc ? s : nullptr, soloing, n, ! audioModified && ! delayed);
     }
 
+    if (tone.process (io, nc, spectralOn ? spectral.getExtracted() : nullptr, soloing ? (soloTrigger ? (int) ToneStage::kNone : soloBand) : -1, n))
+        audioModified = true;
+
     applyCharacter (io, n);
 
     // Output: gain (+ auto gain), balance (left / right, or mid / side), polarity.
@@ -1185,8 +1214,8 @@ void Engine::process (float* const* io, int numChannels, const float* const* sc,
         applyOutputChunk (io[0], nc > 1 ? io[1] : nullptr, n);
     }
 
-    // Soft bypass, latency compensated (when spectral isn't active, bypassDelay has the exact same latency as dryDelay).
-    if (spectralOn)
+    // Soft bypass, latency compensated (without a later stage, bypassDelay has the exact same latency as dryDelay).
+    if (later)
     {
         for (int c = 0; c < nc; ++c)
         {
@@ -1197,7 +1226,7 @@ void Engine::process (float* const* io, int numChannels, const float* const* sc,
     }
     if (bypassing)
     {
-        const auto& src = spectralOn ? bypassBuf : late;
+        const auto& src = later ? bypassBuf : late;
         if (bypassMix.isSmoothing())
         {
             for (int i = 0; i < n; ++i)
@@ -1255,9 +1284,7 @@ void Engine::runBand (int bi, float* const* io, const float* const* dryPtr, cons
 
         if (detects)
         {
-            const bool useSc = b.params.sidechain && haveSc;
-            const float* src[2] = { (useSc ? scPtr[0] : dryPtr[0]) + pos, (useSc ? scPtr[1] : dryPtr[1]) + pos };
-            runDetector (bi, src, 2, k);
+            detect (bi, dryPtr, scPtr, haveSc, pos, k);
         }
         else if (! juce::exactlyEqual (b.dynDb, 0.0f) || b.wasDynamic)
         {

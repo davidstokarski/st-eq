@@ -72,6 +72,9 @@ void ParamRefs::bind (juce::AudioProcessorValueTreeState& s)
         r.spectral.bind (s, id ("spectral"));  r.specDensity.bind (s, id ("spec_density"));
         r.specTilt.bind (s, id ("spec_tilt"));
         r.depth.bind (s, id ("depth"));
+        r.trans.bind (s, id ("trans"));        r.sus.bind (s, id ("sus"));
+        r.sat.bind (s, id ("sat"));            r.satDrive.bind (s, id ("sat_drive"));
+        r.toneDyn.bind (s, id ("tone_dyn"));
     }
     outGain.bind (s, ids::outGain);
     outPan.bind (s, ids::outPan);
@@ -115,6 +118,11 @@ BandParams ParamRefs::readBand (int b) const noexcept
     p.specDensity = r.specDensity.get();
     p.specTilt = r.specTilt.getBool();
     p.depth = mode3d.getBool() ? juce::jlimit (0.0f, 100.0f, r.depth.get()) : 0.0f;
+    p.tone.transient = r.trans.get() * 0.01f;
+    p.tone.sustain = r.sus.get() * 0.01f;
+    p.tone.saturation = (Saturation) juce::jlimit (0, saturationNames.size() - 1, r.sat.getInt());
+    p.tone.drive = r.satDrive.get() * 0.01f;
+    p.tone.followsDynamics = r.toneDyn.getBool();
     return p;
 }
 
@@ -191,6 +199,21 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
     layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { ids::analogCuts, 2 }, "Analog Cuts", false));
     // Off = a bell is the classic one whatever its slope says: up to 0.2.8 that value did nothing, and saved bells can hold any.
     layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { ids::bellSlopes, 2 }, "Bell Slopes", false));
+
+    // Added after 0.2.10 (version hint 3, which keeps them behind the two above in Logic's list). At their defaults a band has no tone
+    // and sounds as before; the drive's counts as soon as a saturation is picked.
+    for (int b = 0; b < kMaxBands; ++b)
+    {
+        const auto n = "Band " + juce::String (b + 1) + " ";
+        auto id = [b] (const char* s) { return juce::ParameterID { ids::band (b, s), 3 }; };
+        auto group = std::make_unique<juce::AudioProcessorParameterGroup> ("tone" + juce::String (b + 1), n + "Tone", " | ");
+        group->addChild (std::make_unique<juce::AudioParameterFloat> (id ("trans"), n + "Transient", linear (-100.0f, 100.0f, 0.01f), 0.0f, percentAttributes (true)));
+        group->addChild (std::make_unique<juce::AudioParameterFloat> (id ("sus"), n + "Sustain", linear (-100.0f, 100.0f, 0.01f), 0.0f, percentAttributes (true)));
+        group->addChild (std::make_unique<juce::AudioParameterChoice> (id ("sat"), n + "Saturation Type", saturationNames, 0));
+        group->addChild (std::make_unique<juce::AudioParameterFloat> (id ("sat_drive"), n + "Saturation", linear (0.0f, 100.0f, 0.01f), 40.0f, percentAttributes()));
+        group->addChild (std::make_unique<juce::AudioParameterBool> (id ("tone_dyn"), n + "Tone Follows Dynamics", false));
+        layout.add (std::move (group));
+    }
 
     return layout;
 }

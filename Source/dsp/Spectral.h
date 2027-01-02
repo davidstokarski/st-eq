@@ -8,6 +8,7 @@ namespace steq
 struct BandMeter
 {
     std::atomic<float> dynDb { 0.0f }, levelDb { -100.0f }, thresholdDb { -30.0f };
+    std::atomic<float> amount { 0.0f };   // 0..1 of the dynamic range (of the loudest bin): also for a band whose range is 0 and whose tone follows
 };
 
 /** Spectral dynamics: for every band with spectral dynamics on, the dynamic part of the band (the difference
@@ -20,7 +21,10 @@ struct BandMeter
       - Density : frequency smoothing of the detector (low = groups of bins react together, high = per bin),
       - Tilt    : +3 dB/oct detector tilt around the band frequency so bright content isn't under-detected,
       - Auto threshold: long-term average detector level of the band + 6 dB.
-    A free trigger range uses the loudest bin in that range for the whole band. */
+    A free trigger range uses the loudest bin in that range for the whole band.
+
+    A band whose tone follows its dynamics has its loud bins extracted: each bin of the band's region (ToneStage's) as far as
+    it reacts, after all gains, as sound of its own beside the main signal. That also works without a range. */
 class SpectralDynamics
 {
 public:
@@ -30,7 +34,7 @@ public:
     static int fftOrderFor (int resolution, double sampleRate) noexcept;
 
     /** Message thread (allocates). framePhase: see StftProcessor::reset (kept for every later reset). */
-    void prepare (double sampleRate, int fftOrder, int numChannels, int framePhase = 0);
+    void prepare (double sampleRate, int fftOrder, int numChannels, int framePhase, int maxBlockSize);
     void release() { stft.release(); order = 0; }
     void reset() noexcept;
     bool isPrepared() const noexcept { return stft.isPrepared(); }
@@ -44,6 +48,10 @@ public:
     void process (float* const* io, int numChannels, const float* const* dry, const float* const* sc,
                   bool bypassGains, int numSamples, bool dryMatchesMain = false) noexcept;
 
+    /** Two channels per band of what process() extracted in its last block (silence for the others). A band on one side, mid or side
+        has it in the first. */
+    const float* const* getExtracted() const noexcept { return extracted.getArrayOfReadPointers(); }
+
     /** UI feeds. amount: 0..1 of the band's dynamic range applied around each grid frequency. */
     std::array<BandMeter, kMaxBands> meters;
     std::array<std::array<std::atomic<float>, kGrid>, kMaxBands> amount {};
@@ -53,12 +61,16 @@ private:
     {
         BandParams params;
         float scale = 1.0f;
-        bool on = false, curveDirty = true, detectorDirty = true, timingDirty = true, wasOn = false;
+        bool on = false, extracts = false, curveDirty = true, detectorDirty = true, timingDirty = true, wasOn = false;
         std::vector<float> delta, absDelta, offset, env;   // per bin: dB delta at full range, |delta|, detector offset (tilt), envelope (dB)
         std::vector<float> coefF, omcF, fwdPF, bwdPF;      // 4-bin float32 SIMD smoothing recurrence coefficients (computed in double)
         int k0 = 0, k1 = -1;                          // bins with a dynamic delta
+        int d0 = 0, d1 = -1;                          // bins to detect: those, and the region's of an extracting band
         int t0 = 0, t1 = -1;                          // free trigger bins
-        float avgDb = -60.0f, att = 0.5f, rel = 0.05f, maxDelta = 0.0f, absDeltaSum = 0.0f;
+        std::vector<float> region;                    // per bin, for an extracting band: 0..1, zero outside r0..r1
+        int r0 = 0, r1 = -1;
+        bool opened = false;                          // some of them react in this frame
+        float avgDb = -60.0f, att = 0.5f, rel = 0.05f, maxDelta = 0.0f, weightSum = 0.0f;
     };
 
     st::dsp::StftProcessor stft;
@@ -76,10 +88,14 @@ private:
     std::vector<float> smooth;
     std::array<int, kGrid> gridBin {};
     bool bypass = false, haveSc = false;
+    juce::AudioBuffer<float> extracted;
 
     void design (Band&) noexcept;
     const float* detectorPower (int source, Placement) noexcept;
     void frame() noexcept;
+    void detectAndApply() noexcept;
+    /** Fills the extra outputs: how far each bin reacts was left in their real parts by detectAndApply(). */
+    void extract() noexcept;
 };
 
 } // namespace steq

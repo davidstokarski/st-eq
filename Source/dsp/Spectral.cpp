@@ -44,13 +44,15 @@ int SpectralDynamics::fftOrderFor (int resolution, double sr) noexcept
     return juce::jmin (o, 14);
 }
 
-void SpectralDynamics::prepare (double sr, int fftOrder, int channels, int phase)
+void SpectralDynamics::prepare (double sr, int fftOrder, int channels, int phase, int maxBlock)
 {
     framePhase = phase;
     sampleRate = sr > 0.0 ? sr : 48000.0;
     order = fftOrder;
     numCh = juce::jlimit (1, 2, channels);
-    stft.prepare (fftOrder, numCh, 4);
+    stft.prepare (fftOrder, numCh, 4, 2 * kMaxBands);
+    extracted.setSize (2 * kMaxBands, maxBlock);
+    extracted.clear();
     bins = stft.getNumBins();
     binWidth = (float) (sampleRate / stft.getFftSize());
     const double hopSec = (double) stft.getHopSize() / sampleRate;
@@ -82,6 +84,7 @@ void SpectralDynamics::prepare (double sr, int fftOrder, int channels, int phase
     {
         b.delta.assign ((size_t) bins, 0.0f);
         b.absDelta.assign ((size_t) bins, 0.0f);
+        b.region.assign ((size_t) bins, 0.0f);
         b.offset.assign ((size_t) bins, 0.0f);
         b.coefF.assign ((size_t) (bins + 4), 0.0f);
         b.omcF.assign ((size_t) (bins + 4), 1.0f);
@@ -125,7 +128,8 @@ void SpectralDynamics::setBand (int index, const BandParams& p, float gainScale)
         b.params = p;
         b.scale = gainScale;
     }
-    b.on = p.isSpectral() && p.isActive();
+    b.on = p.spectral && p.detects() && p.isActive();
+    if (const bool extracts = b.on && p.followsDynamics(); extracts != b.extracts) { b.extracts = extracts; b.curveDirty = true; }
 }
 
 void SpectralDynamics::design (Band& b) noexcept
@@ -156,11 +160,38 @@ void SpectralDynamics::design (Band& b) noexcept
         }
         const float floor = juce::jmax (0.02f, b.maxDelta * 0.01f);
         b.k0 = bins; b.k1 = -1;
-        b.absDeltaSum = 0.0f;
         for (int k = 1; k < bins; ++k)
             if (b.absDelta[(size_t) k] > floor) { b.k0 = juce::jmin (b.k0, k); b.k1 = k; }
-        for (int k = b.k0; k <= b.k1; ++k)
-            b.absDeltaSum += b.absDelta[(size_t) k];
+        b.d0 = b.k0; b.d1 = b.k1;
+
+        if (b.extracts)
+        {
+            const float f0 = juce::jmax (1.0f, p.freq), q = juce::jmax (0.3f, effectiveQ (p, p.gain));
+            const int middle = juce::jlimit (1, bins - 2, juce::roundToInt (f0 / binWidth));
+            b.r0 = bins; b.r1 = -1;
+            for (int k = 1; k < bins - 1; ++k)   // (the part of the signal ToneStage's filters take)
+            {
+                const float x = binHz[(size_t) k] / f0, bend = q * (x - 1.0f / x);
+                float r = 1.0f;
+                switch (p.shape)
+                {
+                    case Shape::bell:                             r = 1.0f / std::sqrt (1.0f + bend * bend); break;
+                    case Shape::lowShelf:                         r = 1.0f / std::sqrt (1.0f + x * x * x * x); break;
+                    case Shape::highShelf: case Shape::tiltShelf: r = 1.0f / std::sqrt (1.0f + 1.0f / (x * x * x * x)); break;
+                    case Shape::flatTilt: case Shape::lowCut: case Shape::highCut: case Shape::notch: case Shape::bandPass: case Shape::allPass: break;
+                }
+                if (r < 0.03f && k != middle) { b.region[(size_t) k] = 0.0f; continue; }
+                b.region[(size_t) k] = r;
+                b.r0 = juce::jmin (b.r0, k);
+                b.r1 = k;
+            }
+            b.d0 = juce::jmin (b.d0, b.r0);
+            b.d1 = juce::jmax (b.d1, b.r1);
+        }
+        const auto& weight = b.k1 >= b.k0 ? b.absDelta : b.region;
+        b.weightSum = 0.0f;
+        for (int k = b.d0; k <= b.d1; ++k)
+            b.weightSum += weight[(size_t) k];
         b.curveDirty = false;
     }
 
@@ -300,7 +331,7 @@ void SpectralDynamics::process (float* const* io, int nc, const float* const* dr
     bypass = bypassGains;
     haveSc = sc != nullptr;
     const float* side[4] = { dry[0], dry[1], sc != nullptr ? sc[0] : nullptr, sc != nullptr ? sc[1] : nullptr };
-    stft.processSplit (io, nc, side, 4, n, dryMatchesMain, [this] (st::dsp::StftProcessor&) { frame(); });
+    stft.processSplit (io, nc, side, 4, n, dryMatchesMain, [this] (st::dsp::StftProcessor&) { frame(); }, extracted.getArrayOfWritePointers());
 
     for (int b = 0; b < kMaxBands; ++b)
     {
@@ -309,12 +340,63 @@ void SpectralDynamics::process (float* const* io, int nc, const float* const* dr
         {
             band.wasOn = false;
             meters[(size_t) b].dynDb.store (0.0f, std::memory_order_relaxed);
+            meters[(size_t) b].amount.store (0.0f, std::memory_order_relaxed);
             for (auto& a : amount[(size_t) b]) a.store (0.0f, std::memory_order_relaxed);
         }
     }
 }
 
 void SpectralDynamics::frame() noexcept
+{
+    for (auto& b : bands) b.opened = false;
+    detectAndApply();
+    extract();
+}
+
+void SpectralDynamics::extract() noexcept
+{
+    const float* const Lre = stft.getSplitRe (0);
+    const float* const Lim = stft.getSplitIm (0);
+    const float* const Rre = numCh > 1 ? stft.getSplitRe (1) : Lre;
+    const float* const Rim = numCh > 1 ? stft.getSplitIm (1) : Lim;
+    for (int bi = 0; bi < kMaxBands; ++bi)
+    {
+        const auto& b = bands[(size_t) bi];
+        if (! b.opened) continue;
+        float *re = nullptr, *im = nullptr;
+        stft.getExtraSplit (2 * bi, re, im);
+        auto take = [&] (float l, float r)
+        {
+            for (int k = b.r0; k <= b.r1; ++k)
+            {
+                const float a = re[k];
+                re[k] = a * (l * Lre[k] + r * Rre[k]);
+                im[k] = a * (l * Lim[k] + r * Rim[k]);
+            }
+        };
+        switch (numCh < 2 ? Placement::left : b.params.place)
+        {
+            case Placement::stereo:
+            {
+                float *re2 = nullptr, *im2 = nullptr;
+                stft.getExtraSplit (2 * bi + 1, re2, im2);
+                for (int k = b.r0; k <= b.r1; ++k)
+                {
+                    re2[k] = re[k] * Rre[k];
+                    im2[k] = re[k] * Rim[k];
+                }
+                take (1.0f, 0.0f);
+                break;
+            }
+            case Placement::left:  take (1.0f, 0.0f); break;
+            case Placement::right: take (0.0f, 1.0f); break;
+            case Placement::mid:   take (0.5f, 0.5f); break;
+            case Placement::side:  take (0.5f, -0.5f); break;
+        }
+    }
+}
+
+void SpectralDynamics::detectAndApply() noexcept
 {
     using namespace st::dsp;
     powerReady.fill (false);
@@ -338,7 +420,7 @@ void SpectralDynamics::frame() noexcept
         if (! b.on) continue;
         if (b.curveDirty || b.detectorDirty || b.timingDirty) design (b);
         if (! b.wasOn) { std::fill (b.env.begin(), b.env.end(), -100.0f); b.wasOn = true; }
-        if (b.k1 < b.k0) continue;
+        if (b.d1 < b.d0) continue;
 
         const auto& p = b.params;
         const auto place = numCh < 2 && p.place != Placement::stereo ? Placement::stereo : p.place;
@@ -346,7 +428,7 @@ void SpectralDynamics::frame() noexcept
 
         // region to detect over (band region, or the free trigger range), with smoothing margin
         const bool free = p.trigger == Trigger::free && b.t1 >= b.t0;
-        const int d0 = free ? b.t0 : b.k0, d1 = free ? b.t1 : b.k1;
+        const int d0 = free ? b.t0 : b.d0, d1 = free ? b.t1 : b.d1;
         const int margin = 8;
         const int s0 = juce::jmax (1, d0 - margin), s1 = juce::jmin (bins - 1, d1 + margin);
 
@@ -444,8 +526,9 @@ void SpectralDynamics::frame() noexcept
         }
         else
         {
-            const float* absD = b.absDelta.data();
-            const float halfMax = 0.5f * b.maxDelta;
+            const bool byDelta = b.k1 >= b.k0;
+            const float* absD = byDelta ? b.absDelta.data() : b.region.data();
+            const float halfMax = byDelta ? 0.5f * b.maxDelta : 0.5f;
             const Float4 vHalfMax = four (halfMax);
             Float4 vSum = four (0.0f), vMax = vMin;
             int k = d0;
@@ -472,7 +555,7 @@ void SpectralDynamics::frame() noexcept
                 weighted += w * juce::jmax (-100.0f, e);
                 if (e > levelMax && w > halfMax) levelMax = e;
             }
-            weightSum = b.absDeltaSum;
+            weightSum = b.weightSum;
         }
 
         // auto threshold: long-term average band level + 6 dB
@@ -483,9 +566,18 @@ void SpectralDynamics::frame() noexcept
         const float freeAmount = free ? mapAmount (levelMax - thr) : 0.0f;
         float peak = 0.0f;
         bool bandAny = false;
+        if (b.extracts && (free ? levelMax : *std::max_element (env + b.r0, env + b.r1 + 1)) - thr > -0.5f * kKnee)
+        {
+            b.opened = true;
+            float *open = nullptr, *unused = nullptr;
+            stft.getExtraSplit (2 * bi, open, unused);
+            const float* region = b.region.data();
+            for (int k = b.r0; k <= b.r1; ++k)
+                open[k] = (free ? freeAmount : quickAmount (env[k] - thr)) * (bypass ? 1.0f : region[k]);   // (a solo is the region already)
+        }
 
         // Single-band stereo fused fast path: compute gain and scale L/R spectra directly (skips gainDb zero/write/read).
-        if (activeCount == 1 && ! bypass && ! free && place == Placement::stereo && Rre != nullptr)
+        if (activeCount == 1 && ! b.extracts && ! bypass && ! free && place == Placement::stereo && Rre != nullptr)
         {
             const Float4 vThr = four (thr), vZero = four (0.0f);
             Float4 vMax = vZero, vMinP = vZero;
@@ -536,6 +628,7 @@ void SpectralDynamics::frame() noexcept
             m.dynDb.store (peak, std::memory_order_relaxed);
             m.levelDb.store (levelMax, std::memory_order_relaxed);
             m.thresholdDb.store (thr, std::memory_order_relaxed);
+            m.amount.store (mapAmount (levelMax - thr), std::memory_order_relaxed);
             for (int i = 0; i < kGrid; ++i)
             {
                 const int gk = gridBin[(size_t) i];
@@ -626,10 +719,11 @@ void SpectralDynamics::frame() noexcept
         m.dynDb.store (peak, std::memory_order_relaxed);
         m.levelDb.store (levelMax, std::memory_order_relaxed);
         m.thresholdDb.store (thr, std::memory_order_relaxed);
+        m.amount.store (mapAmount (levelMax - thr), std::memory_order_relaxed);
         for (int i = 0; i < kGrid; ++i)
         {
             const int gk = gridBin[(size_t) i];
-            const float val = (bandAny && gk >= b.k0 && gk <= b.k1) ? (free ? freeAmount : quickAmount (env[gk] - thr)) : 0.0f;
+            const float val = ((bandAny || b.opened) && gk >= b.d0 && gk <= b.d1) ? (free ? freeAmount : quickAmount (env[gk] - thr)) : 0.0f;
             amount[(size_t) bi][(size_t) i].store (val, std::memory_order_relaxed);
         }
     }
