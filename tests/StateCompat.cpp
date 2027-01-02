@@ -376,10 +376,11 @@ void testPresets (const Released& rel)
         const auto qOwner = std::make_unique<StEqProcessor>();
         auto& q = *qOwner;
         load (q, fixture (juce::String (v) + "-dense.vst3.gz"));   // what was there before must not shine through
-        const float mode3d = q.param (ids::mode3d).getValue();
+        const float mode3d = q.param (ids::mode3d).getValue(), bypass = q.param (ids::bypass).getValue();
         check (q.presets.loadPresetFile (temp.getFile()), juce::String (v) + " user preset loads");
-        expectValues (q, rel, "preset_saved", juce::String (v) + " user preset has the old values", { ids::mode3d });
+        expectValues (q, rel, "preset_saved", juce::String (v) + " user preset has the old values", { ids::mode3d, ids::bypass });
         check (juce::exactlyEqual (q.param (ids::mode3d).getValue(), mode3d), "a preset leaves 3D mode alone");
+        check (juce::exactlyEqual (q.param (ids::bypass).getValue(), bypass), "... and the bypass");
         check (q.presets.getCurrentName() == rel.release.preset, juce::String (v) + " user preset name");
         st::pumpMessages (0.01);
     }

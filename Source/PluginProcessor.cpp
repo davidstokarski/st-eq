@@ -27,9 +27,8 @@ StEqProcessor::StEqProcessor()
     std::vector<float> fresh;
     for (auto* p : getParameters()) fresh.push_back (p->getValue());
     presets.slotRestored (fresh);
-    // 3D mode is the instance's display / depth setting, not part of the sound: presets and A/B leave it alone
-    presets.keepParameters = { ids::mode3d };
-    ab.keepParameters = { ids::mode3d };
+    // 3D mode is the instance's display / depth setting and the bypass the user's: presets and A/B leave both alone
+    presets.keepParameters = ab.keepParameters = { ids::mode3d, ids::bypass };
 
     // ST EQ identity: a neutral, slightly violet charcoal display (instead of ST Sat's red haze), a warm white
     // response curve that picks up the bands' colours, and a light-grey analyser.
